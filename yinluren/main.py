@@ -4,7 +4,9 @@ load_dotenv(override=True)
 import os
 import time
 import threading
+from base64 import b64decode
 from collections import defaultdict
+from hmac import compare_digest
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,6 +14,38 @@ from fastapi.responses import JSONResponse as _JSONResponse
 
 from yinluren.api.routes import router
 from yinluren.db import init_db, purge_delivery_demo_profiles
+
+
+def _env_enabled(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+_basic_username = os.environ.get("LUMORA_BASIC_AUTH_USERNAME", "").encode("utf-8")
+_basic_password = os.environ.get("LUMORA_BASIC_AUTH_PASSWORD", "").encode("utf-8")
+_basic_auth_enabled = bool(
+    _env_enabled("LUMORA_REQUIRE_BASIC_AUTH") or _basic_username or _basic_password
+)
+if _basic_auth_enabled and (
+    not _basic_username.strip() or b":" in _basic_username or not _basic_password.strip()
+):
+    raise RuntimeError(
+        "Basic authentication requires LUMORA_BASIC_AUTH_USERNAME (without a colon) "
+        "and LUMORA_BASIC_AUTH_PASSWORD."
+    )
+
+
+def _valid_basic_authorization(header: str) -> bool:
+    scheme, _, encoded = header.partition(" ")
+    if scheme.lower() != "basic":
+        return False
+    try:
+        username, separator, password = b64decode(encoded.strip(), validate=True).partition(b":")
+    except ValueError:
+        return False
+    username_matches = compare_digest(username, _basic_username)
+    password_matches = compare_digest(password, _basic_password)
+    return bool(separator) and username_matches and password_matches
+
 
 app = FastAPI(title="Lumora", version="0.1.0")
 
@@ -33,7 +67,21 @@ app.add_middleware(
 # ─── 資安標頭 Middleware ───
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
-    response = await call_next(request)
+    is_health_check = request.url.path == "/healthz" and request.method in {"GET", "HEAD"}
+    if (
+        _basic_auth_enabled
+        and not is_health_check
+        and not _valid_basic_authorization(request.headers.get("Authorization", ""))
+    ):
+        response = _JSONResponse(
+            {"detail": "Authentication required"},
+            status_code=401,
+            headers={"WWW-Authenticate": 'Basic realm="Lumora", charset="UTF-8"'},
+        )
+    else:
+        response = await call_next(request)
+    if _basic_auth_enabled and not is_health_check:
+        response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-XSS-Protection"] = "1; mode=block"
@@ -85,10 +133,16 @@ def rate_limit(request: Request, limit: int = 30, window_sec: int = 60):
 app.include_router(router)
 
 
+@app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+def healthcheck():
+    return {"status": "ok"}
+
+
 @app.on_event("startup")
 def on_startup():
     init_db()
-    purge_delivery_demo_profiles()
+    if not _env_enabled("LUMORA_SKIP_DEMO_PURGE"):
+        purge_delivery_demo_profiles()
 
 
 # ─── 同源直供前端（部署用）───
