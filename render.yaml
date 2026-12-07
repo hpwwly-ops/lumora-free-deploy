@@ -2,12 +2,26 @@ services:
   - type: web
     name: lumora-backend
     runtime: python
-    region: singapore        # 最接近台灣/東南亞的 Render 節點
-    plan: free               # 可升 starter($7/mo) 解除冷啟動限制
+    region: singapore
+    plan: free
     buildCommand: pip install -r requirements.txt
     startCommand: uvicorn yinluren.main:app --host 0.0.0.0 --port $PORT
-    healthCheckPath: /api/v1/engines
+    healthCheckPath: /healthz
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.14"
+      - key: LUMORA_REQUIRE_DATABASE_URL
+        value: "1"
+      - key: DATABASE_URL
+        sync: false
+      - key: LUMORA_REQUIRE_BASIC_AUTH
+        value: "1"
+      - key: LUMORA_BASIC_AUTH_USERNAME
+        sync: false
+      - key: LUMORA_BASIC_AUTH_PASSWORD
+        sync: false
+      - key: LUMORA_SKIP_DEMO_PURGE
+        value: "1"
       - key: OPENAI_API_KEY
         sync: false          # 在 Render Dashboard 手動填入
       - key: ANTHROPIC_API_KEY
@@ -16,8 +30,6 @@ services:
         sync: false
       - key: PERPLEXITY_API_KEY
         sync: false
-      - key: ALLOWED_ORIGINS
-        sync: false          # 填 Vercel 前端網址，如 https://lumora.vercel.app
       - key: RATE_LIMIT_DIVINE
         value: "20"          # 每 IP 每分鐘最多 20 次推演
       - key: TIER_ROUTER
