@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import os
 import re
 
 import httpx
+
+logger = logging.getLogger(__name__)
 
 MODEL = "@cf/qwen/qwen3.8-27b"
 API_ORIGIN = "https://api.cloudflare.com"
@@ -55,14 +58,19 @@ def backup_enabled() -> bool:
 
 
 def _reply(response: httpx.Response, model_name: str) -> InferenceText:
+    diagnostic = "invalid_response"
     try:
         choice = response.json()["choices"][0]
-        if choice.get("finish_reason") != "stop":
+        finish_reason = choice.get("finish_reason")
+        if finish_reason != "stop":
+            diagnostic = finish_reason if finish_reason in ("length", "content_filter", "tool_calls") else "unknown_finish"
             raise ValueError
         text = choice["message"]["content"]
         if not isinstance(text, str) or not text.strip():
+            diagnostic = "empty_reply"
             raise ValueError
     except (KeyError, ValueError, IndexError, TypeError, AttributeError):
+        logger.warning("incomplete inference model=%s reason=%s", model_name, diagnostic)
         raise InferenceError(502, "模型沒有給出完整回覆，已停止。") from None
     return InferenceText(text.strip(), model_name)
 
@@ -186,7 +194,7 @@ def inline_image(encoded: str) -> dict:
 
 
 def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = False,
-             transport=None) -> str:
+             direct_answer: bool = False, transport=None) -> str:
     if _provider() != "cloudflare":
         raise InferenceError(503, "模型設定有誤；沒有切換其他模型。")
     account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
@@ -204,6 +212,11 @@ def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = F
     }
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
+    if direct_answer:
+        # Qwen's instruct mode avoids spending the response window on a hidden draft.
+        # This is CF-only; the backup request puts together its own allowlisted body.
+        payload.pop("reasoning_effort")
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
     try:
         with httpx.Client(timeout=httpx.Timeout(30, connect=5), follow_redirects=False,
                           transport=transport) as client:
