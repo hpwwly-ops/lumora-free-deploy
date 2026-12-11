@@ -248,6 +248,17 @@
   // 「真的在問」才走推演：要嘛命中推演關鍵詞，要嘛是夠長且帶疑問意圖的句子
   const QUESTION_MARKERS = /[?？]|嗎|呢$|怎麼|怎樣|如何|該不該|能不能|會不會|是不是|有沒有|為什麼|為何|要不要|可不可以|適不適合|好不好|行不行/;
 
+  const CHART_COMMAND = /算命|(?:排|看|讀|读|解|給|给|列|打開|打开).{0,8}(?:命[盤盘]|八字|四柱)|(?:命[盤盘]|八字|四柱).{0,8}(?:怎[麼么]|如何|分析|解[讀读])|\b(?:my birth chart|my bazi|bazi reading|four pillars reading)\b|^[請请]?(?:排[盤盘]|八字|四柱)[。！!]?$/i;
+  const CHART_DECLINED = /(?:先[別别]|不要|不用|不想|不需要|別|别).{0,4}(?:算命|排[盤盘]|看命[盤盘]|算八字)|^(?:[請请]問)?(?:算命|命[盤盘]|八字|四柱)(?:是|有)什[麼么]|(?:what is (?:bazi|a birth chart)|don.t (?:read|calculate) my birth chart)/i;
+  const TECH_QUESTION = /卡機|卡机|當機|当机|閃退|闪退|收不到回[覆复]|連線錯誤|连接错误|(?:網站|网站|網頁|网页|app).{0,8}(?:打不開|打不开|載入|载入|崩潰|崩溃|登入|报错|報錯)|(?:為什麼|为什么).{0,12}(?:[沒没]回|[沒没]幫我算)|rate limit|crash/i;
+
+  function shouldContinueChart(question, previous) {
+    if (!previous?.result?.birth_chart) return false;
+    return /^(?:(?:那|所以)[，,\s]*)?(?:(?:我的?|那個|那个|這個|这个)?(?:事[業业]|工作|感情|婚姻|[財财][運运]|[財财][務务]|人[際际]|未[來来]|明年|今年|流年|日主|日柱|[時时]柱)|[庚辛壬癸甲乙丙丁戊己][木火土金水])(?:.{0,10})[？?。！!]?$/u.test(question.trim())
+      || /^(?:這|这|那).{0,2}(?:代表什[麼么]|怎[麼么]理解|什[麼么]意思|有什[麼么]意思)[？?。！!]?$/u.test(question.trim())
+      || /^(?:and (?:work|career|relationships?|money|next year)|what does (?:this|that) mean)\??$/i.test(question.trim());
+  }
+
   // 明確要推演的關鍵詞（擴充版）
   const DIVINATION_KEYWORDS = [
     // 直接占卜術語
@@ -281,6 +292,8 @@
   function isDivinationIntent(text) {
     const t = (text || "").trim();
     if (!t) return false;
+    if (CHART_DECLINED.test(t)) return false;
+    if (TECH_QUESTION.test(t) && !CHART_COMMAND.test(t)) return false;
     const hasKeyword = DIVINATION_KEYWORDS.some(k => t.includes(k));
     // 1) 髒話／宣洩／反應詞／一字一句 → 閒聊，絕不起卦
     //    （若同一句裡同時有明確推演關鍵詞，例如「幹，該不該離職」，仍視為在問，走推演）
@@ -667,6 +680,16 @@
     if (msg.result) {
       const r = msg.result;
       let html = "";
+      if (r.birth_chart?.pillars) {
+        const chart = r.birth_chart;
+        const labels = state.lang === "en"
+          ? ["BaZi chart", "Year", "Month", "Day", "Hour", "Day master", "Not determined", "Local civil time; solar terms mark year and month boundaries."]
+          : state.lang === "zh-Hans"
+          ? ["八字命盘", "年柱", "月柱", "日柱", "时柱", "日主", "未确定", "按出生地钟表时间排盘，年月以节气为界。"]
+          : ["八字命盤", "年柱", "月柱", "日柱", "時柱", "日主", "未確定", "按出生地鐘錶時間排盤，年月以節氣為界。"];
+        const columns = ["year", "month", "day", "hour"].map((key, i) => `${labels[i + 1]}：${escapeHtml(chart.pillars[key] || labels[6])}`);
+        html += `<div class="reading-block"><div class="reading-block-title">${labels[0]}</div><div>${columns.join("　")}</div><div>${labels[5]}：${escapeHtml(chart.day_master || labels[6])}</div><small>${labels[7]}</small></div>`;
+      }
         if (r.core_conclusion) {
         html += `<div>${escapeHtml(r.core_conclusion)}</div>`;
       }
@@ -729,7 +752,9 @@
     const history = chat.messages.slice(-12, -1).map(m => ({ role: m.role, content: m.content || "" }));
 
     // 合盤對象只在「真的在問」時注入推演；不再強制每句話都起卦（「操你媽」不是在算你媽）
-    const useDivination = isDivinationIntent(question);
+    const previous = chat.messages.slice(0, -1).reverse().find(m => m.role === "assistant");
+    const followUpChart = shouldContinueChart(question, previous) && !CHART_DECLINED.test(question);
+    const useDivination = isDivinationIntent(question) || followUpChart;
     // 這句話用什麼語言寫的 → 回覆就用什麼語言（介面語言只是後備）
     const msgLang = detectMessageLang(question);
 
@@ -758,6 +783,7 @@
           language: state.lang,
           message_lang: msgLang,
           use_thinking: false,
+          follow_up_birth_chart: followUpChart,
         });
         if (data.status === "ok" && data.result) {
           const r = data.result;
