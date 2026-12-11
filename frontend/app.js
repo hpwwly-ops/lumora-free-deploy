@@ -38,10 +38,17 @@
     "en": ["The service is starting or temporarily unavailable. Please try again shortly.", "Can't reach the service. Check your connection and try again.", "The reply timed out. The request was not sent again.", "Your website sign-in expired. Refresh and sign in again.", "Too many requests. Please try again shortly.", "The server or AI couldn’t finish the reply. Please try again later.", "That message wasn't accepted. Check it and try again."],
   };
   const apiErrorKinds = ["not_ready", "network", "reply_timeout", "site_auth", "rate_limited", "server", "invalid"];
+  const incompleteCopy = {
+    "zh-Hant": "推演還沒完成，沒有自動重送。你可以稍後再試，或先問一個較具體的問題。",
+    "zh-Hans": "推演还没完成，没有自动重发。你可以稍后再试，或先问一个更具体的问题。",
+    "yue": "推演未完成，冇自動重發。你可以陣間再試，或者先問一個具體問題。",
+    "en": "The reading didn’t finish and wasn’t sent again. Try later or ask a more specific question.",
+  };
 
   function apiErrorText(error) {
     let lang = state.lang;
     if (["zh-Hant-HK", "zh-Yue", "zh-HK"].includes(lang)) lang = "yue";
+    if (error.message === "model_incomplete") return incompleteCopy[lang] || incompleteCopy["zh-Hant"];
     const copy = apiErrorCopy[lang] || apiErrorCopy["zh-Hant"];
     const index = apiErrorKinds.indexOf(error.message);
     return copy[index < 0 ? apiErrorKinds.indexOf("server") : index];
@@ -62,12 +69,17 @@
         throw new Error("site_auth");
       }
       _authGuard(response);
-      if ([502, 503, 504].includes(response.status)) throw new Error("not_ready");
+      const type = response.headers.get("content-type") || "";
+      const isJSON = /\bapplication\/(?:json|[a-z0-9.+-]+\+json)\b/i.test(type);
+      if ([502, 503, 504].includes(response.status)) {
+        if (readiness || !isJSON) throw new Error("not_ready");
+        if (response.status === 502) throw new Error("model_incomplete");
+        throw new Error(response.status === 504 ? "reply_timeout" : "server");
+      }
       if (response.status === 429) throw new Error("rate_limited");
       if (response.status >= 500) throw new Error("server");
       if (!response.ok) throw new Error("invalid");
-      const type = response.headers.get("content-type") || "";
-      if (!/\bapplication\/(?:json|[a-z0-9.+-]+\+json)\b/i.test(type)) {
+      if (!isJSON) {
         throw new Error(/\btext\/html\b/i.test(type) ? "not_ready" : "server");
       }
       try {
