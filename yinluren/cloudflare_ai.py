@@ -1,0 +1,164 @@
+"""Opt-in, stateless Cloudflare Workers AI. No alternate providers or automatic retries."""
+from __future__ import annotations
+
+import base64
+import binascii
+import os
+import re
+
+import httpx
+
+MODEL = "@cf/qwen/qwen3.8-27b"
+API_ORIGIN = "https://api.cloudflare.com"
+ACCOUNT_RE = re.compile(r"[0-9a-fA-F]{32}")
+LANGUAGES = {
+    "zh-Hant": "繁體中文（台灣）", "zh-Hant-TW": "繁體中文（台灣）",
+    "zh-Hant-HK": "書面粵語（香港）", "zh-Hans": "简体中文",
+    "yue": "書面粵語（香港）", "en": "English",
+}
+
+
+class InferenceError(RuntimeError):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def _provider() -> str:
+    return os.getenv("LUMORA_LLM_PROVIDER", "").strip().lower()
+
+
+def enabled() -> bool:
+    # Only the old, explicit/default selection can use the legacy paid path.
+    # A typo in a newly selected provider must never silently re-enable it.
+    return _provider() not in ("", "openai")
+
+
+def _error_codes(response: httpx.Response) -> set[str]:
+    try:
+        body = response.json()
+    except ValueError:
+        return set()
+    if not isinstance(body, dict):
+        return set()
+    entries = body.get("errors")
+    entries = entries[:8] if isinstance(entries, list) else []
+    if isinstance(body.get("error"), dict):
+        entries.append(body["error"])
+    return {str(e.get("code")) for e in entries if isinstance(e, dict)
+            and isinstance(e.get("code"), (str, int))}
+
+
+def response_language(code: str | None = None) -> str:
+    return LANGUAGES.get(code or "", LANGUAGES["zh-Hant-TW"])
+
+
+_TARGET_BLOCK = re.compile(
+    r"(?:^|\n)【對方命盤（合盤對象）】[\s\S]*?(?=\n【用戶上傳圖片（Vision 解析）】|\Z)"
+)
+
+
+def trim_pasted_profile(text: str, profile: dict | None = None) -> str:
+    text = _TARGET_BLOCK.sub("", text)
+    if profile:
+        for key in ("name", "nickname", "label"):
+            label = profile.get(key)
+            if isinstance(label, str) and len(label.strip()) >= 2:
+                text = text.replace(label.strip(), "旅人")
+    return text.strip()
+
+
+def limited_history(items, profile=None) -> list[dict[str, str]]:
+    used = 0
+    out = []
+    for item in reversed((items or [])[-6:]):
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            continue
+        content = item.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        content = trim_pasted_profile(content, profile)[:min(600, 1800 - used)]
+        if not content:
+            continue
+        out.append({"role": item["role"], "content": content})
+        used += len(content)
+        if used >= 1800:
+            break
+    return list(reversed(out))
+
+
+def inline_image(encoded: str) -> dict:
+    # Only inline JPEG, PNG, or WebP sent by the user; never fetch a submitted URL.
+    if len(encoded) > 3_000_000:
+        raise InferenceError(422, "圖片太大，請縮小後再試。")
+    try:
+        image = base64.b64decode(encoded, validate=True)
+    except (ValueError, binascii.Error):
+        raise InferenceError(422, "圖片格式無法讀取。") from None
+    if image.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif image.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif image.startswith(b"RIFF") and image[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        raise InferenceError(422, "請上傳 JPEG、PNG 或 WebP 圖片。")
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}}
+
+
+def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = False,
+             transport=None) -> str:
+    if _provider() != "cloudflare":
+        raise InferenceError(503, "模型設定有誤；沒有切換其他模型。")
+    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    token = os.getenv("CLOUDFLARE_WORKERS_AI_TOKEN", "").strip()
+    if not ACCOUNT_RE.fullmatch(account) or not token or any(c.isspace() for c in token):
+        raise InferenceError(503, "模型尚未設定完成。")
+    payload = {
+        "model": MODEL,
+        "messages": messages,
+        "stream": False,
+        "store": False,
+        "reasoning_effort": "low",
+        "max_completion_tokens": min(max(64, max_tokens), 1600),
+        "temperature": 0.2,
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    try:
+        with httpx.Client(timeout=httpx.Timeout(30, connect=5), follow_redirects=False,
+                          transport=transport) as client:
+            r = client.post(
+                f"{API_ORIGIN}/client/v4/accounts/{account}/ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {token}"},
+                json=payload,
+            )
+    except httpx.TimeoutException:
+        raise InferenceError(504, "模型回覆逾時；沒有自動重送。") from None
+    except httpx.HTTPError:
+        raise InferenceError(503, "模型暫時無法連線。") from None
+
+    if not r.is_success:
+        codes = _error_codes(r)
+        if r.status_code == 429 and "3036" in codes:
+            raise InferenceError(429, "今日免費額度已用完，台灣時間上午 8 點重置。")
+        if r.status_code == 429 and "3040" in codes:
+            raise InferenceError(503, "模型服務目前忙碌，請稍後再試。")
+        if r.status_code == 403 and "5035" in codes:
+            raise InferenceError(503, "這個模型目前無法在免費方案使用，已停止請求。")
+        if r.status_code in (402, 429):
+            raise InferenceError(429, "免費模型目前受限，沒有切換付費模型。")
+        if r.status_code == 408:
+            raise InferenceError(504, "模型回覆逾時；沒有自動重送。")
+        raise InferenceError(503, "模型暫時無法使用。")
+    try:
+        choice = r.json()["choices"][0]
+        # Do not surface an incomplete reply or model reasoning.
+        if choice.get("finish_reason") != "stop":
+            raise ValueError
+        text = choice["message"]["content"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError
+    except (KeyError, ValueError, IndexError, TypeError, AttributeError):
+        raise InferenceError(502, "模型沒有給出完整回覆，已停止。") from None
+    return text.strip()
