@@ -29,6 +29,91 @@
     return res;
   }
 
+  // Render Free returns an HTML loading/error page while the app wakes.
+  // Never retry an AI POST: a timed-out request may already have reached the model.
+  const apiErrorCopy = {
+    "zh-Hant": ["服務正在啟動或暫時無法使用，請稍候再送出。", "無法連上服務，請確認網路後再試。", "等待回覆逾時，沒有自動重送。", "網站登入已失效，請重新整理並登入。", "請求過於頻繁，請稍候再試。", "後端或模型沒有完成回覆，請稍後再試。", "送出的內容格式不符，請檢查訊息後再試。"],
+    "zh-Hans": ["服务正在启动或暂时不可用，请稍候再发送。", "无法连接服务，请检查网络后再试。", "等待回复超时，没有自动重发。", "网页登录已失效，请刷新并登录。", "请求过于频繁，请稍候再试。", "后端或模型没有完成回复，请稍后再试。", "发送的内容格式不符，请检查消息后再试。"],
+    "yue": ["服務啟動緊或者暫時用唔到，請等一陣再發。", "連唔到服務，請檢查網絡再試。", "等回覆逾時，冇自動重發。", "網站登入已失效，請重新整理再登入。", "請求太頻密，請等一陣再試。", "後端或者模型未能回覆，請稍後再試。", "訊息格式唔啱，請檢查後再試。"],
+    "en": ["The service is starting or temporarily unavailable. Please try again shortly.", "Can't reach the service. Check your connection and try again.", "The reply timed out. The request was not sent again.", "Your website sign-in expired. Refresh and sign in again.", "Too many requests. Please try again shortly.", "The server or AI couldn’t finish the reply. Please try again later.", "That message wasn't accepted. Check it and try again."],
+  };
+  const apiErrorKinds = ["not_ready", "network", "reply_timeout", "site_auth", "rate_limited", "server", "invalid"];
+
+  function apiErrorText(error) {
+    let lang = state.lang;
+    if (["zh-Hant-HK", "zh-Yue", "zh-HK"].includes(lang)) lang = "yue";
+    const copy = apiErrorCopy[lang] || apiErrorCopy["zh-Hant"];
+    const index = apiErrorKinds.indexOf(error.message);
+    return copy[index < 0 ? apiErrorKinds.indexOf("server") : index];
+  }
+
+  async function apiFetchJSON(url, options, timeout, readiness = false) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      let response;
+      try {
+        response = await fetch(url, { ...options, signal: controller.signal });
+      } catch (err) {
+        if (controller.signal.aborted) throw new Error(readiness ? "not_ready" : "reply_timeout");
+        throw new Error("network");
+      }
+      if (response.status === 401 && /^basic\b/i.test(response.headers.get("www-authenticate") || "")) {
+        throw new Error("site_auth");
+      }
+      _authGuard(response);
+      if ([502, 503, 504].includes(response.status)) throw new Error("not_ready");
+      if (response.status === 429) throw new Error("rate_limited");
+      if (response.status >= 500) throw new Error("server");
+      if (!response.ok) throw new Error("invalid");
+      const type = response.headers.get("content-type") || "";
+      if (!/\bapplication\/(?:json|[a-z0-9.+-]+\+json)\b/i.test(type)) {
+        throw new Error(/\btext\/html\b/i.test(type) ? "not_ready" : "server");
+      }
+      try {
+        return await response.json();
+      } catch (err) {
+        throw new Error(controller.signal.aborted ? (readiness ? "not_ready" : "reply_timeout") : "server");
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  let apiReadyAt = 0;
+  let readinessCheck = null;
+  async function ensureAPIReady() {
+    // Short-lived check so an idle tab never sends a question into a cold start.
+    if (apiReadyAt && Date.now() - apiReadyAt < 120000) return;
+    if (!readinessCheck) {
+      readinessCheck = (async () => {
+        const healthURL = API_BASE.replace(/\/api\/v1\/?$/, "") + "/healthz";
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const data = await apiFetchJSON(healthURL, { cache: "no-store" }, 35000, true);
+            if (!data || data.status !== "ok") throw new Error("not_ready");
+            apiReadyAt = Date.now();
+            return;
+          } catch (err) {
+            // Only the health GET may be retried; the user's POST is sent once.
+            if (attempt || !["not_ready", "network"].includes(err.message)) throw err;
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          }
+        }
+      })().finally(() => { readinessCheck = null; });
+    }
+    return readinessCheck;
+  }
+
+  function askJSON(path, payload) {
+    return apiFetchJSON(`${API_BASE}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify(payload),
+    }, 75000);
+  }
+
   // ==================================================================
   // State
   // ==================================================================
@@ -637,23 +722,15 @@
     const msgLang = detectMessageLang(question);
 
     try {
+      await ensureAPIReady();
       let data;
       if (useDivination) {
         // 有圖片時先跑 vision 分析並顯示描述
         let visionDesc = "";
         if (_imageB64) {
-          try {
-            const vRes = _authGuard(await fetch(`${API_BASE}/vision/analyze`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              credentials: "include",
-              body: JSON.stringify({ image_b64: _imageB64, question, language: state.lang }),
-            }));
-            const vData = await vRes.json();
-            if (vData.status === "ok" && vData.description) {
-              visionDesc = vData.description;
-            }
-          } catch (_) {}
+          const vData = await askJSON("/vision/analyze", { image_b64: _imageB64, question, language: state.lang });
+          if (vData.status !== "ok" || !vData.description) throw new Error("server");
+          visionDesc = vData.description;
         }
         // vision 描述 + 合盤對象命盤，一併注入 question；/divine 不帶 image_b64（避免 nginx 413）
         const targetBlock = _targetToBlock(state.targetProfile);
@@ -662,20 +739,14 @@
         if (visionDesc) divineQuestion += `\n\n【用戶上傳圖片（Vision 解析）】\n${visionDesc}`;
         // 把注入後的內容寫回 userMsg，確保後續 history 帶著「對方是誰」與「他是誰」
         if (targetBlock || visionDesc) { userMsg.content = divineQuestion; saveState(); }
-        const res = _authGuard(await fetch(`${API_BASE}/divine`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({
-            question: divineQuestion,
-            profile: state.profile,
-            chat_history: history,
-            language: state.lang,
-            message_lang: msgLang,
-            use_thinking: false,
-          }),
-        }));
-        data = await res.json();
+        data = await askJSON("/divine", {
+          question: divineQuestion,
+          profile: state.profile,
+          chat_history: history,
+          language: state.lang,
+          message_lang: msgLang,
+          use_thinking: false,
+        });
         if (data.status === "ok" && data.result) {
           const r = data.result;
           // 存 core_conclusion + state，讓下一輪 LLM 知道前一輪討論的對象與結論
@@ -697,19 +768,13 @@
         const chatMessage = _tp
           ? `${question}\n\n（背景提示：用戶目前設定的合盤對象是「${(_tp.name ? _tp.name + "・" : "") + _tp.relation}」；只有在用戶這句話明顯指向此人時才參考，否則忽略、不要主動提起。）`
           : question;
-        const res = _authGuard(await fetch(`${API_BASE}/chat`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "include",
-          body: JSON.stringify({
-            message: chatMessage,
-            profile: state.profile,
-            chat_history: history,
-            language: state.lang,
-            message_lang: msgLang,
-          }),
-        }));
-        data = await res.json();
+        data = await askJSON("/chat", {
+          message: chatMessage,
+          profile: state.profile,
+          chat_history: history,
+          language: state.lang,
+          message_lang: msgLang,
+        });
         if (data.status === "ok" && data.reply) {
           chat.messages.push({ role: "assistant", content: data.reply });
         } else if (data.detail) {
@@ -720,7 +785,8 @@
       }
     } catch (err) {
       if (err.message !== "auth_expired") {
-        chat.messages.push({ role: "assistant", content: t("err_connection") });
+        if (["not_ready", "network", "reply_timeout"].includes(err.message)) apiReadyAt = 0;
+        chat.messages.push({ role: "assistant", content: apiErrorText(err) });
       }
     } finally {
       removeTypingBubble();
