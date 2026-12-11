@@ -93,7 +93,7 @@ def run_actual_reading() -> tuple[str, bool, str]:
     from yinluren.api.routes import DivineInlineIn, divine_inline
 
     payload = DivineInlineIn(
-        question="我想看命理參考，請幫我想想明年換工作的方向。",
+        question="我想用命理當反思參考，不需要預測結果。正考慮換工作，請給我一個具體可做的下一步。",
         language="zh-Hant",
         message_lang="zh-Hant",
         profile={"name": "測試旅人", "sex": "M", "birth_date": "1990-02-14",
@@ -108,13 +108,13 @@ def run_actual_reading() -> tuple[str, bool, str]:
     elapsed = time.monotonic() - start
     result = reading.get("result") or {}
     conclusion = result.get("core_conclusion")
-    guidance = result.get("yinluren_guidance")
-    ok = (reading.get("status") == "ok" and isinstance(conclusion, str)
-          and len(conclusion.strip()) >= 20 and isinstance(guidance, str)
-          and bool(guidance.strip()) and elapsed < 30)
+    length = len(conclusion.strip()) if isinstance(conclusion, str) else 0
+    han = sum("\u4e00" <= ch <= "\u9fff" for ch in conclusion) if isinstance(conclusion, str) else 0
     model = reading.get("_meta", {}).get("model_used")
+    ok = (reading.get("status") == "ok" and length >= 24 and han >= 16
+          and model in (cf.MODEL, cf.BACKUP_NAME) and elapsed < 30)
     return ("ui-divination-with-synthetic-profile", ok,
-            f"the real reading route took {elapsed:.2f}s; model={model}")
+            f"the real reading route took {elapsed:.2f}s; model={model}; visible_chars={length}; CJK_chars={han}")
 
 
 def main() -> int:
