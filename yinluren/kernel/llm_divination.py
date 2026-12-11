@@ -795,7 +795,7 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         parsed = _normalize(candidate)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise cloudflare_ai.InferenceError(502, "模型未返回有效的推演格式。") from None
-    parsed["_model_used"] = cloudflare_ai.MODEL
+    parsed["_model_used"] = getattr(raw, "model_id", cloudflare_ai.MODEL)
     parsed["_tier"] = "thinking" if deep else "instant"
     return parsed
 
