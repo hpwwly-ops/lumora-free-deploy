@@ -117,6 +117,32 @@ def run_actual_reading() -> tuple[str, bool, str]:
             f"the real reading route took {elapsed:.2f}s; model={model}; visible_chars={length}; CJK_chars={han}")
 
 
+def run_birth_chart_dialogue() -> list[tuple[str, bool, str]]:
+    """An opt-in chart must be shown and the next turn must use the same chart."""
+    from yinluren.api.routes import DivineInlineIn, divine_inline
+
+    profile = {"birth_date": "1990-02-14", "birth_hour": 8, "birth_minute": 25,
+               "birth_time_unknown": False, "country": "台灣"}
+    defaults = {"profile": profile, "language": "zh-Hant", "message_lang": "zh-Hant"}
+    prompt = "想了很久還是拿不定主意。請幫我排八字，從日主說明如何選下一份工作。"
+    reading = divine_inline(DivineInlineIn(question=prompt, **defaults), None, None)
+    result = reading["result"]
+    card = result.get("birth_chart") or {}
+    prose = result.get("core_conclusion") or ""
+    first_ok = (card.get("pillars") == {"year": "庚午", "month": "戊寅", "day": "庚戌", "hour": "庚辰"}
+                and "庚金" in prose and reading["_meta"].get("kind") == "birth_chart"
+                and "救助" not in prose and "自殺" not in prose and len(prose) >= 30)
+    follow_up = divine_inline(DivineInlineIn(
+        question="那我的事業呢，適合做內部支援還是獨立接案？", follow_up_birth_chart=True,
+        chat_history=[{"role": "user", "content": prompt}, {"role": "assistant", "content": prose}], **defaults,
+    ), None, None)
+    prose2 = follow_up["result"].get("core_conclusion") or ""
+    second_ok = (follow_up["result"].get("birth_chart") == card and "接案" in prose2
+                 and "庚金" in prose2 and follow_up["_meta"].get("kind") == "birth_chart" and len(prose2) >= 30)
+    return [("explicit-birth-chart", first_ok, f"visible_chars={len(prose)}"),
+            ("same-chart-follow-up", second_ok, f"visible_chars={len(prose2)}")]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verified-workers-free", action="store_true")
@@ -126,6 +152,7 @@ def main() -> int:
     try:
         results = run()
         results.append(run_actual_reading())
+        results.extend(run_birth_chart_dialogue())
         if cf.backup_enabled():
             results.extend(run_free_text_backup())
     except cf.InferenceError as error:
