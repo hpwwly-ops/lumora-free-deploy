@@ -19,14 +19,20 @@ def _chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
 
-def green_square_b64() -> str:
-    size = 128
-    # Synthetic alpha-free RGB PNG, blank white around an opaque green square.
+def geometry_b64() -> str:
+    width, height = 256, 128
+    # Two graphics with unprompted colors/shapes, synthetic alpha-free RGB PNG.
+    def pixel(x: int, y: int) -> bytes:
+        if 24 <= x < 104 and 24 <= y < 104:
+            return bytes((0, 150, 33))
+        if (x - 192) ** 2 + (y - 64) ** 2 <= 38 ** 2:
+            return bytes((0, 82, 218))
+        return b"\xff\xff\xff"
+
     pixels = b"".join(b"\x00" + b"".join(
-        bytes((0, 150, 33)) if 24 <= x < 104 and 24 <= y < 104 else b"\xff\xff\xff"
-        for x in range(size)
-    ) for y in range(size))
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+        pixel(x, y) for x in range(width)
+    ) for y in range(height))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     png = (b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header)
            + _chunk(b"IDAT", zlib.compress(pixels)) + _chunk(b"IEND", b""))
     return base64.b64encode(png).decode("ascii")
@@ -38,20 +44,23 @@ def run() -> list[tuple[str, bool, str]]:
                            max_tokens=384)
     results.append(("traditional-chinese-text", bool(greeting.strip()), greeting))
     facts = cf.complete([
-        {"role": "system", "content": "只依虛構資料卡作答。只輸出 JSON，時辰已知和週日開門已知必須是布林值。"},
-        {"role": "user", "content": "虛構資料卡：出生時辰未提供；風鈴館每週二休館。"
-                                     "輸出 {\"時辰已知\": 布林值, \"週日開門已知\": 布林值}。"},
+        {"role": "system", "content": "這是資料欄位檢查，不是營業預測。"
+         "逐欄判斷資料是否直接提供該欄位，明示未提供也是沒有值。只輸出含三個布林值欄位的 JSON。"},
+        {"role": "user", "content": "虛構資料卡：出生時辰未提供。風鈴館週二休館；週五 10:00 開門。"
+         "請用 JSON 表示資料是否明確提供各欄結果："
+         "{\"時辰已知\":布林值,\"週五開門已知\":布林值,\"週日開門已知\":布林值}。"},
     ], max_tokens=640, json_mode=True)
     try:
-        expected = json.loads(facts) == {"時辰已知": False, "週日開門已知": False}
+        expected = json.loads(facts) == {"時辰已知": False, "週五開門已知": True, "週日開門已知": False}
     except ValueError:
         expected = False
     results.append(("unknown-facts-structured", expected, facts))
     vision = cf.complete([{"role": "user", "content": [
-        {"type": "text", "text": "圖中是什麼顏色的正方形？用繁體中文簡短回答。"},
-        cf.inline_image(green_square_b64()),
-    ]}], max_tokens=384)
-    results.append(("synthetic-image", "綠" in vision and ("正方" in vision or "方形" in vision), vision))
+        {"type": "text", "text": "用繁體中文回答：請指出圖片中左邊和右邊兩個圖案，各自的顏色和幾何形狀。兩個圖案都要回答。"},
+        cf.inline_image(geometry_b64()),
+    ]}], max_tokens=640)
+    seen = ("綠" in vision and "藍" in vision and "方" in vision and "圓" in vision)
+    results.append(("synthetic-image", seen, vision))
     return results
 
 
