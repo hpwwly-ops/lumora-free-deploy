@@ -20,6 +20,8 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from .. import cloudflare_ai
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -514,6 +516,11 @@ def run_llm_divination(
     model: Optional[str] = None,
     image_b64: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if cloudflare_ai.enabled():
+        return _run_cloudflare_divination(
+            profile, question, language, clarification_answers,
+            conversation_history, deep_reasoning, image_b64,
+        )
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY 未設定，請檢查 .env")
@@ -718,6 +725,78 @@ def run_llm_divination(
     parsed = _parse_llm_response(raw_text)
     parsed["_model_used"] = used_model
     parsed["_tier"] = selected_tier
+    return parsed
+
+
+def _run_cloudflare_divination(profile, question, language, clarifications, history, deep, image_b64):
+    # Scope facts to the requested reading. Never forward the profile record, labels,
+    # name, coordinates, id, account fields, occupation, or saved image records.
+    cal = profile.get("timezone_calibration")
+    if not isinstance(cal, dict):
+        cal = {}
+    time_slot = profile.get("birth_time_slot")
+    known_slot = isinstance(time_slot, str) and bool(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", time_slot))
+    known_time = not profile.get("birth_time_unknown") and known_slot
+    birth = str(profile.get("birth_date") or "")
+    birth = birth if re.fullmatch(r"\d{4}-\d{2}-\d{2}", birth) else None
+    derived = cal.get("true_solar_time")
+    if not known_time or not isinstance(derived, str) or not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", derived):
+        derived = None
+    facts = {"birth_date": birth, "birth_time": time_slot if known_time else None,
+             "calibrated_solar_time": derived}
+    question = cloudflare_ai.trim_pasted_profile(question, profile) or "［未提供問題］"
+    # Unlike the legacy mode, this profile's missing birth time is not inferred.
+    language_name = cloudflare_ai.response_language(language)
+    if not known_time and re.search(r"時柱|时柱|出生時辰|出生时辰|hour pillar|birth (hour|time)", question, re.I):
+        missing = {
+            "English": "The birth time is unknown, so the hour pillar cannot be determined.",
+            "简体中文": "没有出生时辰，不能确定时柱。",
+            "書面粵語（香港）": "未知道出生時辰，唔能夠確定時柱。",
+        }.get(language_name, "沒有出生時辰，不能確定時柱。")
+        return {"status": "needs_one_question", "one_question": missing,
+                "result": {"core_conclusion": missing}, "_model_used": cloudflare_ai.MODEL,
+                "_tier": "thinking" if deep else "instant"}
+    system = (
+        f"你是引路人 Lumora。用{language_name}回覆，命理只可作文化及反思參考。"
+        "只用實際收到的資料；不得反推出生時間、虛構命盤、古籍引文、參考來源或置信度，"
+        "不要做確定性的未來、醫療、金融或法律斷言。時辰空白時不可定時柱或依時柱斷事。"
+        "圖片只允許描述可見內容，不按臉相推測人的性格、健康或命運。"
+        "只返回 JSON：status (ready 或 needs_one_question)，one_question（若無為空），"
+        "result 內的字串欄位為 state, core_conclusion, traditional_model_judgment, yinluren_guidance,"
+        " research_summary, timing_window；陣列欄位為 multi_perspectives, resonance_points,"
+        " divergence_points, risk_focus。不知道或不適用的欄位用空字串或空陣列。"
+    )
+    extra = {}
+    for key, value in (clarifications or {}).items():
+        if len(extra) >= 4:
+            break
+        if isinstance(value, str):
+            extra[f"clarification_{len(extra) + 1}"] = cloudflare_ai.trim_pasted_profile(value, profile)[:160]
+    text = json.dumps({"question": question, "available_facts": facts, "clarifications": extra},
+                      ensure_ascii=False)
+    if image_b64:
+        user_content = [{"type": "text", "text": text}, cloudflare_ai.inline_image(image_b64)]
+    else:
+        user_content = text
+    raw = cloudflare_ai.complete(
+        [{"role": "system", "content": system}, *cloudflare_ai.limited_history(history, profile),
+         {"role": "user", "content": user_content}],
+        max_tokens=1500 if deep else 1150, json_mode=True,
+    )
+    try:
+        candidate = json.loads(raw)
+        if candidate["status"] not in ("ready", "needs_one_question") or not isinstance(candidate["result"], dict):
+            raise ValueError
+        if candidate["status"] == "needs_one_question":
+            if not isinstance(candidate.get("one_question"), str) or not candidate["one_question"].strip():
+                raise ValueError
+        elif not isinstance(candidate["result"].get("core_conclusion"), str) or not candidate["result"]["core_conclusion"].strip():
+            raise ValueError
+        parsed = _normalize(candidate)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise cloudflare_ai.InferenceError(502, "模型未返回有效的推演格式。") from None
+    parsed["_model_used"] = cloudflare_ai.MODEL
+    parsed["_tier"] = "thinking" if deep else "instant"
     return parsed
 
 
