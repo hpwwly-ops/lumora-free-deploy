@@ -64,6 +64,28 @@ def run() -> list[tuple[str, bool, str]]:
     return results
 
 
+def run_free_text_backup() -> list[tuple[str, bool, str]]:
+    """Real synthetic checks; enable this flag only after verifying Groq Free and ZDR."""
+    messages = cf._grounded_messages([
+        {"role": "system", "content": "只輸出 JSON，不推測。用繁體中文給一句簡短問候。"},
+        {"role": "user", "content": '測試資料：週五開門，週日時段沒有列出。請回 {"問候":"繁中問候","週日開門已知":布林值}。'},
+    ])
+    result = cf._complete_free_backup({
+        "messages": messages,
+        "max_completion_tokens": 900,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+    })
+    try:
+        data = json.loads(result)
+        ok = (data["週日開門已知"] is False and isinstance(data["問候"], str)
+              and any("\u4e00" <= x <= "\u9fff" for x in data["問候"])
+              and result.model_id == cf.BACKUP_NAME)
+    except (KeyError, ValueError, TypeError):
+        ok = False
+    return [("free-text-backup-and-unknown-fact", ok, result)]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verified-workers-free", action="store_true")
@@ -72,6 +94,8 @@ def main() -> int:
         parser.error("First verify that the selected Cloudflare account is on Workers Free.")
     try:
         results = run()
+        if cf.backup_enabled():
+            results.extend(run_free_text_backup())
     except cf.InferenceError as error:
         print(f"Stopped: {error.status} {error}")
         return 2

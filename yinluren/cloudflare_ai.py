@@ -1,4 +1,4 @@
-"""Opt-in, stateless Cloudflare Workers AI. No alternate providers or automatic retries."""
+"""Stateless inference, with an opt-in free text backup for daily exhaustion only."""
 from __future__ import annotations
 
 import base64
@@ -10,6 +10,9 @@ import httpx
 
 MODEL = "@cf/qwen/qwen3.8-27b"
 API_ORIGIN = "https://api.cloudflare.com"
+BACKUP_ORIGIN = "https://api.groq.com"
+BACKUP_MODEL = "openai/gpt-oss-120b"
+BACKUP_NAME = "groq/" + BACKUP_MODEL
 ACCOUNT_RE = re.compile(r"[0-9a-fA-F]{32}")
 LANGUAGES = {
     "zh-Hant": "繁體中文（台灣）", "zh-Hant-TW": "繁體中文（台灣）",
@@ -38,6 +41,66 @@ class InferenceError(RuntimeError):
     def __init__(self, status: int, message: str):
         super().__init__(message)
         self.status = status
+
+
+class InferenceText(str):
+    def __new__(cls, content: str, model_id: str):
+        value = super().__new__(cls, content)
+        value.model_id = model_id
+        return value
+
+
+def backup_enabled() -> bool:
+    return os.getenv("LUMORA_GROQ_FREE_BACKUP", "").strip() == "1"
+
+
+def _reply(response: httpx.Response, model_name: str) -> InferenceText:
+    try:
+        choice = response.json()["choices"][0]
+        if choice.get("finish_reason") != "stop":
+            raise ValueError
+        text = choice["message"]["content"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError
+    except (KeyError, ValueError, IndexError, TypeError, AttributeError):
+        raise InferenceError(502, "模型沒有給出完整回覆，已停止。") from None
+    return InferenceText(text.strip(), model_name)
+
+
+def _complete_free_backup(payload: dict, *, transport=None) -> InferenceText:
+    token = os.getenv("GROQ_API_KEY", "").strip()
+    if not backup_enabled() or not token or any(c.isspace() for c in token):
+        raise InferenceError(429, "今日免費額度已用完，台灣時間上午 8 點重置。")
+    if any(not isinstance(item.get("content"), str) for item in payload["messages"]):
+        raise InferenceError(429, "圖片的免費額度已用完；文字備援不會接收圖片。台灣時間上午 8 點重置。")
+    # Build an allowlisted payload; don't forward tools, images, CF-specific flags,
+    # or provider routing options. This API key must be from Groq's verified Free plan.
+    body = {
+        "model": BACKUP_MODEL,
+        "messages": payload["messages"],
+        "stream": False,
+        "reasoning_effort": "low",
+        "max_completion_tokens": payload["max_completion_tokens"],
+        "temperature": payload["temperature"],
+    }
+    if "response_format" in payload:
+        body["response_format"] = payload["response_format"]
+    try:
+        with httpx.Client(timeout=httpx.Timeout(26, connect=5), follow_redirects=False,
+                          transport=transport) as client:
+            response = client.post(
+                f"{BACKUP_ORIGIN}/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {token}"}, json=body,
+            )
+    except httpx.TimeoutException:
+        raise InferenceError(504, "免費備援回覆逾時；沒有自動重送。") from None
+    except httpx.HTTPError:
+        raise InferenceError(503, "免費備援暫時無法連線。") from None
+    if response.status_code in (402, 429):
+        raise InferenceError(429, "免費備援也已受限，沒有切換付費模型。")
+    if not response.is_success:
+        raise InferenceError(503, "免費備援暫時無法使用，沒有切換付費模型。")
+    return _reply(response, BACKUP_NAME)
 
 
 def _provider() -> str:
@@ -157,6 +220,8 @@ def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = F
     if not r.is_success:
         codes = _error_codes(r)
         if r.status_code == 429 and "3036" in codes:
+            if backup_enabled():
+                return _complete_free_backup(payload, transport=transport)
             raise InferenceError(429, "今日免費額度已用完，台灣時間上午 8 點重置。")
         if r.status_code == 429 and "3040" in codes:
             raise InferenceError(503, "模型服務目前忙碌，請稍後再試。")
@@ -167,14 +232,4 @@ def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = F
         if r.status_code == 408:
             raise InferenceError(504, "模型回覆逾時；沒有自動重送。")
         raise InferenceError(503, "模型暫時無法使用。")
-    try:
-        choice = r.json()["choices"][0]
-        # Do not surface an incomplete reply or model reasoning.
-        if choice.get("finish_reason") != "stop":
-            raise ValueError
-        text = choice["message"]["content"]
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError
-    except (KeyError, ValueError, IndexError, TypeError, AttributeError):
-        raise InferenceError(502, "模型沒有給出完整回覆，已停止。") from None
-    return text.strip()
+    return _reply(r, MODEL)
