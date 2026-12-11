@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Dict, Optional
@@ -17,7 +18,7 @@ UI_STRINGS: Dict[str, str] = {
     "start_journey": "開始旅程",
     "ob1_title": "先彼此認識",
     "name": "姓名",
-    "name_hint": "※ 將用於《姓名學》子引擎為您算命之用，不會被分享給任何第三方。",
+    "name_hint": "姓名用於你的個人設定；不必在提問中再輸入姓名或聯絡資料。",
     "nickname": "稱呼（可略）",
     "name_ph": "請輸入您的姓名",
     "nickname_ph": "您希望引路人怎麼稱呼您",
@@ -39,7 +40,7 @@ UI_STRINGS: Dict[str, str] = {
     "minute": "分",
     "birth_shichen_label": "選擇時辰",
     "shichen_approx_hint": "引路人將取時辰中點作為命盤基礎。",
-    "time_unknown_hint": "引路人將在推演中啟動《明鍵鏡心》出生時辰反推機制，結合您的問題、性格與人生軌跡，推算最可能的時辰，無需擔心。",
+    "time_unknown_hint": "不知道時辰也能提問；缺時辰的部分不能當成確定的命盤。",
     "birth_time_hint": "時辰未知亦可，但有時辰才能完整啟動八字、紫微。",
     "ob4_title": "出生地點",
     "country": "國家及地區",
@@ -62,11 +63,11 @@ UI_STRINGS: Dict[str, str] = {
     "login_err_net": "連線出現問題，請稍後再試",
     "target_add": "合盤：計算與他者的關係",
     "target_title": "他者命盤（合盤）",
-    "target_intro": "填入你想合盤的對象資料，引路人將推演「你與對方」的關係。時辰不確定沒關係——按「不確定」即自動啟動出生時辰反推。",
+    "target_intro": "可填寫合盤對象的資料。時辰未知就選「不確定」，不要填猜測的時間。",
     "target_relation": "與你的關係",
     "target_name": "對方稱呼（可略）",
     "target_name_ph": "例如：太太、阿明、對方",
-    "target_unknown_hint": "✔ 已選「不確定」——引路人將啟動出生時辰反推專業流程，依你與對方的互動、性格與已知事件，推算對方最可能的時辰（附候選與置信度），無需擔心。",
+    "target_unknown_hint": "已選「不確定」。沒有確認的時辰，無法判定時柱。",
     "target_birthplace": "出生地（可略）",
     "target_birthplace_ph": "例如：新疆若羌、台北",
     "target_save": "確定合盤",
@@ -198,13 +199,7 @@ def _translate(code: str) -> Optional[Dict[str, str]]:
     if not target:
         return None  # 四語之外：不翻譯，由 get_bundle 退回繁中原文
     try:
-        from openai import OpenAI
-
-        api_key = os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            return None
-        client = OpenAI(api_key=api_key)
-        model = os.environ.get("OPENAI_MODEL_INSTANT", "gpt-5.5-instant")
+        from . import cloudflare_ai
         src_json = json.dumps(UI_STRINGS, ensure_ascii=False)
         instructions = (
             f"You localize a warm, mystical Chinese fortune-telling app's UI into {target}. "
@@ -212,6 +207,35 @@ def _translate(code: str) -> Optional[Dict[str, str]]:
             f"Keep every key unchanged. Keep placeholders like {{name}}, {{total}}, {{primary}}, {{secondary}}, {{meta}} EXACTLY as-is. "
             f"Keep the product name 'Lumora' untranslated. Return ONLY one valid JSON object with the same keys, no markdown."
         )
+        if cloudflare_ai.enabled():
+            # Send only public UI labels, never a user profile or a conversation.
+            # Keep chunks small enough to fit the inference output limit.
+            items = list(UI_STRINGS.items())
+            translated = {}
+            for i in range(0, len(items), 24):
+                chunk = dict(items[i:i + 24])
+                response = cloudflare_ai.complete(
+                    [{"role": "system", "content": instructions},
+                     {"role": "user", "content": json.dumps(chunk, ensure_ascii=False)}],
+                    max_tokens=1500,
+                    json_mode=True,
+                )
+                labels = json.loads(response)
+                if not isinstance(labels, dict) or set(labels) != set(chunk):
+                    return None
+                for key, original in chunk.items():
+                    value = labels[key]
+                    if (not isinstance(value, str) or not value.strip() or
+                        sorted(re.findall(r"\{\w+\}", original)) != sorted(re.findall(r"\{\w+\}", value))):
+                        return None
+                    translated[key] = value
+            return translated
+        from openai import OpenAI
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            return None
+        client = OpenAI(api_key=api_key)
+        model = os.environ.get("OPENAI_MODEL_INSTANT", "gpt-5.5-instant")
         if model.startswith("gpt-5"):
             resp = client.responses.create(
                 model=model,
