@@ -16,6 +16,22 @@ LANGUAGES = {
     "zh-Hant-HK": "書面粵語（香港）", "zh-Hans": "简体中文",
     "yue": "書面粵語（香港）", "en": "English",
 }
+EVIDENCE_POLICY = (
+    "證據規則：回答使用者提供的資料時，只把資料明文寫出的欄位、"
+    "日期或時段，以及系統已計算確認的欄位，當成已知。\n"
+    "未列出的欄位一律是『未提供／無法確認』，不是相反的值。"
+    "例如：活動表寫某一天取消，不代表其他日子一定照常。"
+    "沒有出生時辰就不能指定或推斷時柱。JSON 的『已知』布林值同樣只反映直接證據。"
+    "若題目需要，但缺這項資料，明說缺哪項；不要用直覺、常識或假設填補。"
+    "看圖只描述實際可見內容，不推斷圖外的事。"
+)
+
+
+def _grounded_messages(messages: list[dict]) -> list[dict]:
+    # Send a single first system message; don't mutate the caller's history.
+    if messages and messages[0].get("role") == "system" and isinstance(messages[0].get("content"), str):
+        return [{**messages[0], "content": EVIDENCE_POLICY + "\n\n" + messages[0]["content"]}, *messages[1:]]
+    return [{"role": "system", "content": EVIDENCE_POLICY}, *messages]
 
 
 class InferenceError(RuntimeError):
@@ -116,7 +132,7 @@ def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = F
         raise InferenceError(503, "模型尚未設定完成。")
     payload = {
         "model": MODEL,
-        "messages": messages,
+        "messages": _grounded_messages(messages),
         "stream": False,
         "store": False,
         "reasoning_effort": "low",
