@@ -756,11 +756,13 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         return {"status": "needs_one_question", "one_question": missing,
                 "result": {"core_conclusion": missing}, "_model_used": cloudflare_ai.MODEL,
                 "_tier": "thinking" if deep else "instant"}
-    system = (
+    base_instructions = (
         f"你是引路人 Lumora。用{language_name}回覆，命理只可作文化及反思參考。"
         "只用實際收到的資料；不得反推出生時間、虛構命盤、古籍引文、參考來源或置信度，"
         "不要做確定性的未來、醫療、金融或法律斷言。時辰空白時不可定時柱或依時柱斷事。"
         "圖片只允許描述可見內容，不按臉相推測人的性格、健康或命運。"
+    )
+    structured_instruction = (
         "直接回覆，不要花篇幅列出推理步驟、不寫章節或古籍引言。"
         "只輸出一個簡短 JSON 物件："
         '{"status":"ready","one_question":"","result":{"core_conclusion":"兩到三句簡短回覆",'
@@ -768,6 +770,12 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         "如果非問不可，status 用 needs_one_question、one_question 寫一個問題、result 用空物件。"
         "成稿控制在中文 200 字或英文 120 詞以內，不加其他欄位。"
     )
+    direct_instruction = (
+        "只輸出給使用者看的文字，不輸出 JSON、程式碼、推理過程或引文。"
+        "用二至四句：先就問題給一點反思，接著給一個具體、低風險而可做的下一步。"
+        "若資料不完整，指出限制，仍可先給一般方向；不要用無關反問代替回答。"
+    )
+    system = base_instructions + (structured_instruction if deep else direct_instruction)
     extra = {}
     for key, value in (clarifications or {}).items():
         if len(extra) >= 4:
@@ -783,8 +791,15 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
     raw = cloudflare_ai.complete(
         [{"role": "system", "content": system}, *cloudflare_ai.limited_history(history, profile),
          {"role": "user", "content": user_content}],
-        max_tokens=1250 if deep else 950, json_mode=True, direct_answer=not deep,
+        max_tokens=1250 if deep else 950, json_mode=bool(deep), direct_answer=not deep,
     )
+    if not deep:
+        # The chat UI only needs a readable conclusion. The API constructs the
+        # response envelope itself, so a model cannot omit its required fields.
+        parsed = _normalize({"status": "ready", "result": {"core_conclusion": raw.strip()}})
+        parsed["_model_used"] = getattr(raw, "model_id", cloudflare_ai.MODEL)
+        parsed["_tier"] = "instant"
+        return parsed
     try:
         candidate = json.loads(raw)
         if candidate["status"] not in ("ready", "needs_one_question") or not isinstance(candidate["result"], dict):
