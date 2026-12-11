@@ -761,10 +761,12 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         "只用實際收到的資料；不得反推出生時間、虛構命盤、古籍引文、參考來源或置信度，"
         "不要做確定性的未來、醫療、金融或法律斷言。時辰空白時不可定時柱或依時柱斷事。"
         "圖片只允許描述可見內容，不按臉相推測人的性格、健康或命運。"
-        "只返回 JSON：status (ready 或 needs_one_question)，one_question（若無為空），"
-        "result 內的字串欄位為 state, core_conclusion, traditional_model_judgment, yinluren_guidance,"
-        " research_summary, timing_window；陣列欄位為 multi_perspectives, resonance_points,"
-        " divergence_points, risk_focus。不知道或不適用的欄位用空字串或空陣列。"
+        "直接回覆，不要花篇幅列出推理步驟、不寫章節或古籍引言。"
+        "只輸出一個簡短 JSON 物件："
+        '{"status":"ready","one_question":"","result":{"core_conclusion":"兩到三句簡短回覆",'
+        '"yinluren_guidance":"一個可做的下一步"}}。'
+        "如果非問不可，status 用 needs_one_question、one_question 寫一個問題、result 用空物件。"
+        "成稿控制在中文 200 字或英文 120 詞以內，不加其他欄位。"
     )
     extra = {}
     for key, value in (clarifications or {}).items():
@@ -781,7 +783,7 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
     raw = cloudflare_ai.complete(
         [{"role": "system", "content": system}, *cloudflare_ai.limited_history(history, profile),
          {"role": "user", "content": user_content}],
-        max_tokens=1500 if deep else 1150, json_mode=True,
+        max_tokens=1250 if deep else 950, json_mode=True, direct_answer=not deep,
     )
     try:
         candidate = json.loads(raw)

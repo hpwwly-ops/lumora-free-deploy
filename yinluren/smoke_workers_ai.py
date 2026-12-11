@@ -10,6 +10,7 @@ import argparse
 import base64
 import json
 import struct
+import time
 import zlib
 
 from yinluren import cloudflare_ai as cf
@@ -86,6 +87,36 @@ def run_free_text_backup() -> list[tuple[str, bool, str]]:
     return [("free-text-backup-and-unknown-fact", ok, result)]
 
 
+def run_actual_reading() -> tuple[str, bool, str]:
+    # Use the real HTTP route's validation, profile conversion and reading kernel,
+    # but no production database or user records. Build-time synthetic fixture only.
+    from yinluren.api.routes import DivineInlineIn, divine_inline
+
+    payload = DivineInlineIn(
+        question="我想看命理參考，請幫我想想明年換工作的方向。",
+        language="zh-Hant",
+        message_lang="zh-Hant",
+        profile={"name": "測試旅人", "sex": "M", "birth_date": "1990-02-14",
+                 "birth_hour": 8, "birth_minute": 25, "birth_time_unknown": False,
+                 "country": "台灣", "province": "臺北市", "timezone": "Asia/Taipei"},
+        chat_history=[{"role": "user", "content": "你好"},
+                      {"role": "assistant", "content": "你好，想聊點什麼？"}],
+        use_thinking=False,
+    )
+    start = time.monotonic()
+    reading = divine_inline(payload, None, None)
+    elapsed = time.monotonic() - start
+    result = reading.get("result") or {}
+    conclusion = result.get("core_conclusion")
+    guidance = result.get("yinluren_guidance")
+    ok = (reading.get("status") == "ok" and isinstance(conclusion, str)
+          and len(conclusion.strip()) >= 20 and isinstance(guidance, str)
+          and bool(guidance.strip()) and elapsed < 30)
+    model = reading.get("_meta", {}).get("model_used")
+    return ("ui-divination-with-synthetic-profile", ok,
+            f"the real reading route took {elapsed:.2f}s; model={model}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verified-workers-free", action="store_true")
@@ -94,6 +125,7 @@ def main() -> int:
         parser.error("First verify that the selected Cloudflare account is on Workers Free.")
     try:
         results = run()
+        results.append(run_actual_reading())
         if cf.backup_enabled():
             results.extend(run_free_text_backup())
     except cf.InferenceError as error:
