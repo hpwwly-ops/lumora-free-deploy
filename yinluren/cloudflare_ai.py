@@ -246,3 +246,86 @@ def complete(messages: list[dict], *, max_tokens: int = 512, json_mode: bool = F
             raise InferenceError(504, "模型回覆逾時；沒有自動重送。")
         raise InferenceError(503, "模型暫時無法使用。")
     return _reply(r, MODEL)
+
+
+def stream_text(messages: list[dict], *, max_tokens: int = 512, transport=None):
+    """Yield visible text only. On a partial stream never retry or switch providers."""
+    import json
+
+    if _provider() != "cloudflare":
+        raise InferenceError(503, "沒有啟用免費文字模型。")
+    account = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    token = os.getenv("CLOUDFLARE_WORKERS_AI_TOKEN", "").strip()
+    if not ACCOUNT_RE.fullmatch(account) or not token or any(c.isspace() for c in token):
+        raise InferenceError(503, "免費模型尚未設定完成。")
+
+    payload = {
+        "model": MODEL,
+        "messages": _grounded_messages(messages),
+        "stream": True,
+        "store": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "max_completion_tokens": min(max(64, max_tokens), 768),
+        "temperature": 0.42,
+    }
+    daily_limit = False
+    received_text = False
+    finished = False
+    try:
+        with httpx.Client(timeout=httpx.Timeout(30, connect=5), follow_redirects=False,
+                          transport=transport) as client:
+            with client.stream(
+                "POST", f"{API_ORIGIN}/client/v4/accounts/{account}/ai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
+                json=payload,
+            ) as response:
+                if not response.is_success:
+                    response.read()
+                    codes = _error_codes(response)
+                    daily_limit = response.status_code == 429 and "3036" in codes
+                    if not daily_limit:
+                        if response.status_code == 408:
+                            raise InferenceError(504, "模型回覆逾時；沒有自動重送。")
+                        if response.status_code == 429 and "3040" not in codes or response.status_code == 402:
+                            raise InferenceError(429, "免費模型目前受限。")
+                        raise InferenceError(503, "免費模型暫時無法使用。")
+                else:
+                    if "text/event-stream" not in response.headers.get("content-type", "").lower():
+                        raise InferenceError(502, "模型未回傳對話串流。")
+                    for line in response.iter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        raw = line[5:].lstrip()
+                        if raw == "[DONE]":
+                            break
+                        try:
+                            event = json.loads(raw)
+                            if not isinstance(event, dict) or event.get("error"):
+                                raise ValueError
+                            choices = event.get("choices") or []
+                            if not choices:
+                                continue
+                            first = choices[0]
+                            delta = first.get("delta") or {}
+                            reason = first.get("finish_reason")
+                            if reason not in (None, "stop"):
+                                raise ValueError
+                            text = delta.get("content")
+                            if isinstance(text, str) and text:
+                                received_text |= bool(text.strip())
+                                yield text
+                            if reason == "stop":
+                                finished = True
+                                break
+                        except (ValueError, IndexError, KeyError, TypeError, AttributeError):
+                            raise InferenceError(502, "模型未完成回覆。") from None
+    except httpx.TimeoutException:
+        raise InferenceError(504, "模型回覆逾時；沒有自動重送。") from None
+    except httpx.HTTPError:
+        raise InferenceError(503, "免費模型暫時無法連線；沒有自動重送。") from None
+    if daily_limit:
+        # Before any model output; the existing verified Free backup is text-only.
+        yield _complete_free_backup(payload, transport=transport)
+        return
+    if not received_text or not finished:
+        raise InferenceError(502, "模型未完成回覆。")

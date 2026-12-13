@@ -117,6 +117,61 @@ def run_actual_reading() -> tuple[str, bool, str]:
             f"the real reading route took {elapsed:.2f}s; model={model}; visible_chars={length}; CJK_chars={han}")
 
 
+def run_birth_chart_dialogue() -> list[tuple[str, bool, str]]:
+    """An opt-in chart must be shown and the next turn must use the same chart."""
+    from yinluren.api.routes import DivineInlineIn, divine_inline
+
+    profile = {"birth_date": "1990-02-14", "birth_hour": 8, "birth_minute": 25,
+               "birth_time_unknown": False, "country": "台灣"}
+    defaults = {"profile": profile, "language": "zh-Hant", "message_lang": "zh-Hant"}
+    prompt = "想了很久還是拿不定主意。請幫我排八字，從日主說明如何選下一份工作。"
+    reading = divine_inline(DivineInlineIn(question=prompt, **defaults), None, None)
+    result = reading["result"]
+    card = result.get("birth_chart") or {}
+    prose = result.get("core_conclusion") or ""
+    first_ok = (card.get("pillars") == {"year": "庚午", "month": "戊寅", "day": "庚戌", "hour": "庚辰"}
+                and "庚金" in prose and reading["_meta"].get("kind") == "birth_chart"
+                and "救助" not in prose and "自殺" not in prose and len(prose) >= 30)
+    follow_up = divine_inline(DivineInlineIn(
+        question="那我的事業呢，適合做內部支援還是獨立接案？", follow_up_birth_chart=True,
+        chat_history=[{"role": "user", "content": prompt}, {"role": "assistant", "content": prose}], **defaults,
+    ), None, None)
+    prose2 = follow_up["result"].get("core_conclusion") or ""
+    second_ok = (follow_up["result"].get("birth_chart") == card and "接案" in prose2
+                 and "庚金" in prose2 and follow_up["_meta"].get("kind") == "birth_chart" and len(prose2) >= 30)
+    return [("explicit-birth-chart", first_ok, f"visible_chars={len(prose)}"),
+            ("same-chart-follow-up", second_ok, f"visible_chars={len(prose2)}")]
+
+
+
+def run_chat_stream_gate() -> list[tuple[str, bool, str]]:
+    """Measure the real free provider and verify that a correction stays in chat."""
+    from yinluren.api.routes import ChatIn, _free_chat_messages
+
+    def measure(name, payload, judge):
+        start = time.monotonic()
+        parts = []
+        first = None
+        for chunk in cf.stream_text(_free_chat_messages(payload)):
+            if first is None and chunk.strip():
+                first = time.monotonic() - start
+            parts.append(chunk)
+        total = time.monotonic() - start
+        text = "".join(parts)
+        ok = first is not None and first < 15 and total < 35 and judge(text)
+        return (name, ok, f"first_visible={first}s; total={total:.2f}s; chunks={len(parts)}")
+
+    language = {"language": "zh-Hant", "message_lang": "zh-Hant"}
+    hello = measure("free-chat-stream-greeting", ChatIn(message="嗨！回我一句就好。", **language),
+                    lambda reply: bool(reply.strip()) and "命盤" not in reply and len(reply) < 90)
+    history = [{"role":"user","content":"我要在公司內轉組，不是換公司。"},
+               {"role":"assistant","content":"你在比較公司內部的兩個組別。"}]
+    followup = measure("free-chat-stream-uses-latest-context", ChatIn(
+        message="那我先問主管什麼比較實際？只說一件事。", chat_history=history, **language),
+        lambda reply: any(x in reply for x in ("轉組", "組別", "徵調", "內轉", "內部")) and len(reply) < 190)
+    return [hello, followup]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verified-workers-free", action="store_true")
@@ -126,6 +181,8 @@ def main() -> int:
     try:
         results = run()
         results.append(run_actual_reading())
+        results.extend(run_birth_chart_dialogue())
+        results.extend(run_chat_stream_gate())
         if cf.backup_enabled():
             results.extend(run_free_text_backup())
     except cf.InferenceError as error:
