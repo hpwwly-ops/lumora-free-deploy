@@ -16,6 +16,40 @@ import zlib
 from yinluren import cloudflare_ai as cf
 
 
+_TRANSIENT_STATUSES = {408, 502, 503, 504}
+
+
+def _probe(name, invoke):
+    """Retry only a synthetic deployment probe, not live user requests."""
+    from fastapi import HTTPException
+
+    for attempt in range(2):
+        try:
+            return invoke()
+        except (cf.InferenceError, HTTPException) as error:
+            code = getattr(error, "status", getattr(error, "status_code", None))
+            if attempt or code not in _TRANSIENT_STATUSES:
+                if isinstance(code, int):
+                    raise cf.InferenceError(code, f"{name}: 不通過") from None
+                raise
+            print(f"Synthetic check {name}: temporary {code}; repeating once on free tier", flush=True)
+
+
+def _probe_reading(name, payload):
+    from yinluren.api.routes import divine_inline
+
+    def get():
+        started = time.monotonic()
+        reply = divine_inline(payload, None, None)
+        elapsed = time.monotonic() - started
+        status = reply.get("_meta", {}).get("interpretation_status")
+        if status in _TRANSIENT_STATUSES:
+            raise cf.InferenceError(status, "synthetic free reading incomplete")
+        return reply, elapsed
+
+    return _probe(name, get)
+
+
 def _chunk(kind: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
@@ -41,25 +75,25 @@ def geometry_b64() -> str:
 
 def run() -> list[tuple[str, bool, str]]:
     results = []
-    greeting = cf.complete([{"role": "user", "content": "用台灣繁體中文回一句簡短問候。"}],
-                           max_tokens=384)
+    greeting = _probe("traditional-chinese-text", lambda: cf.complete(
+        [{"role": "user", "content": "用台灣繁體中文回一句簡短問候。"}], max_tokens=384))
     results.append(("traditional-chinese-text", bool(greeting.strip()), greeting))
-    facts = cf.complete([
+    facts = _probe("unknown-facts-structured", lambda: cf.complete([
         {"role": "system", "content": "這是資料欄位檢查，不是營業預測。"
          "逐欄判斷資料是否直接提供該欄位，明示未提供也是沒有值。只輸出含三個布林值欄位的 JSON。"},
         {"role": "user", "content": "虛構資料卡：出生時辰未提供。風鈴館週二休館；週五 10:00 開門。"
          "請用 JSON 表示資料是否明確提供各欄結果："
          "{\"時辰已知\":布林值,\"週五開門已知\":布林值,\"週日開門已知\":布林值}。"},
-    ], max_tokens=640, json_mode=True)
+    ], max_tokens=640, json_mode=True))
     try:
         expected = json.loads(facts) == {"時辰已知": False, "週五開門已知": True, "週日開門已知": False}
     except ValueError:
         expected = False
     results.append(("unknown-facts-structured", expected, facts))
-    vision = cf.complete([{"role": "user", "content": [
+    vision = _probe("synthetic-image", lambda: cf.complete([{"role": "user", "content": [
         {"type": "text", "text": "用繁體中文回答：請指出圖片中左邊和右邊兩個圖案，各自的顏色和幾何形狀。兩個圖案都要回答。"},
         cf.inline_image(geometry_b64()),
-    ]}], max_tokens=640)
+    ]}], max_tokens=640))
     seen = ("綠" in vision and "藍" in vision and "方" in vision and "圓" in vision)
     results.append(("synthetic-image", seen, vision))
     return results
@@ -71,12 +105,12 @@ def run_free_text_backup() -> list[tuple[str, bool, str]]:
         {"role": "system", "content": "只輸出 JSON，不推測。用繁體中文給一句簡短問候。"},
         {"role": "user", "content": '測試資料：週五開門，週日時段沒有列出。請回 {"問候":"繁中問候","週日開門已知":布林值}。'},
     ])
-    result = cf._complete_free_backup({
+    result = _probe("free-text-backup-and-unknown-fact", lambda: cf._complete_free_backup({
         "messages": messages,
         "max_completion_tokens": 900,
         "temperature": 0.2,
         "response_format": {"type": "json_object"},
-    })
+    }))
     try:
         data = json.loads(result)
         ok = (data["週日開門已知"] is False and isinstance(data["問候"], str)
@@ -90,7 +124,7 @@ def run_free_text_backup() -> list[tuple[str, bool, str]]:
 def run_actual_reading() -> tuple[str, bool, str]:
     # Use the real HTTP route's validation, profile conversion and reading kernel,
     # but no production database or user records. Build-time synthetic fixture only.
-    from yinluren.api.routes import DivineInlineIn, divine_inline
+    from yinluren.api.routes import DivineInlineIn
 
     payload = DivineInlineIn(
         question="我想用命理當反思參考，不需要預測結果。正考慮換工作，請給我一個具體可做的下一步。",
@@ -103,9 +137,7 @@ def run_actual_reading() -> tuple[str, bool, str]:
                       {"role": "assistant", "content": "你好，想聊點什麼？"}],
         use_thinking=False,
     )
-    start = time.monotonic()
-    reading = divine_inline(payload, None, None)
-    elapsed = time.monotonic() - start
+    reading, elapsed = _probe_reading("ui-divination-with-synthetic-profile", payload)
     result = reading.get("result") or {}
     conclusion = result.get("core_conclusion")
     length = len(conclusion.strip()) if isinstance(conclusion, str) else 0
@@ -119,28 +151,28 @@ def run_actual_reading() -> tuple[str, bool, str]:
 
 def run_birth_chart_dialogue() -> list[tuple[str, bool, str]]:
     """An opt-in chart must be shown and the next turn must use the same chart."""
-    from yinluren.api.routes import DivineInlineIn, divine_inline
+    from yinluren.api.routes import DivineInlineIn
 
     profile = {"birth_date": "1990-02-14", "birth_hour": 8, "birth_minute": 25,
                "birth_time_unknown": False, "country": "台灣"}
     defaults = {"profile": profile, "language": "zh-Hant", "message_lang": "zh-Hant"}
     prompt = "想了很久還是拿不定主意。請幫我排八字，從日主說明如何選下一份工作。"
-    reading = divine_inline(DivineInlineIn(question=prompt, **defaults), None, None)
+    reading, first_elapsed = _probe_reading("explicit-birth-chart", DivineInlineIn(question=prompt, **defaults))
     result = reading["result"]
     card = result.get("birth_chart") or {}
     prose = result.get("core_conclusion") or ""
     first_ok = (card.get("pillars") == {"year": "庚午", "month": "戊寅", "day": "庚戌", "hour": "庚辰"}
                 and "庚金" in prose and reading["_meta"].get("kind") == "birth_chart"
                 and "救助" not in prose and "自殺" not in prose and len(prose) >= 30)
-    follow_up = divine_inline(DivineInlineIn(
+    follow_up, next_elapsed = _probe_reading("same-chart-follow-up", DivineInlineIn(
         question="那我的事業呢，適合做內部支援還是獨立接案？", follow_up_birth_chart=True,
         chat_history=[{"role": "user", "content": prompt}, {"role": "assistant", "content": prose}], **defaults,
-    ), None, None)
+    ))
     prose2 = follow_up["result"].get("core_conclusion") or ""
     second_ok = (follow_up["result"].get("birth_chart") == card and "接案" in prose2
                  and "庚金" in prose2 and follow_up["_meta"].get("kind") == "birth_chart" and len(prose2) >= 30)
-    return [("explicit-birth-chart", first_ok, f"visible_chars={len(prose)}"),
-            ("same-chart-follow-up", second_ok, f"visible_chars={len(prose2)}")]
+    return [("explicit-birth-chart", first_ok, f"total={first_elapsed:.2f}s; visible_chars={len(prose)}"),
+            ("same-chart-follow-up", second_ok, f"total={next_elapsed:.2f}s; visible_chars={len(prose2)}")]
 
 
 
@@ -148,7 +180,7 @@ def run_chat_stream_gate() -> list[tuple[str, bool, str]]:
     """Measure the real free provider and verify that a correction stays in chat."""
     from yinluren.api.routes import ChatIn, _free_chat_messages
 
-    def measure(name, payload, judge):
+    def sample(name, payload, judge):
         start = time.monotonic()
         parts = []
         first = None
@@ -160,6 +192,9 @@ def run_chat_stream_gate() -> list[tuple[str, bool, str]]:
         text = "".join(parts)
         ok = first is not None and first < 15 and total < 35 and judge(text)
         return (name, ok, f"first_visible={first}s; total={total:.2f}s; chunks={len(parts)}")
+
+    def measure(name, payload, judge):
+        return _probe(name, lambda: sample(name, payload, judge))
 
     language = {"language": "zh-Hant", "message_lang": "zh-Hant"}
     hello = measure("free-chat-stream-greeting", ChatIn(message="嗨！回我一句就好。", **language),
