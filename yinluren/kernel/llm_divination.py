@@ -783,8 +783,9 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
     )
     if birth_chart:
         base_instructions += (
-            "服務端已把八字算好，介面會另外顯示四柱。在回覆裡點名所附八字的日主或另一個實際已知的柱，"
-            "按最新問題解讀其具體傳統象徵，再給一項對應到該人眼前處境的選擇或行動。"
+            "\n服務端已排好八字，介面會另外顯示四柱。沿用同一張盤；把所附日主照原字寫進第一句。"
+            "正面回答最新問題；若對方在比較兩個選項，明確說哪個較合適以及理由，不要答成一般論。"
+            "把傳統象徵和現實條件分開，最新條件優先；再給一個可實行的下一步。短追問用兩到三句。"
             "不要只說命理不能預測、不要改題去做情緒管理。空欄就是未知；不編造其他干支、時柱、流年或大運。"
             "亞斯伯格、自閉症或其他診斷不是命盤能決定或解釋的事；若被問到，用一句話分開這兩件事後繼續解盤。"
             "短追問延續之前主題，不要重排或重複要求已提供的資料。"
@@ -804,16 +805,27 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         user_content = [{"type": "text", "text": text}, cloudflare_ai.inline_image(image_b64)]
     else:
         user_content = text
-    raw = cloudflare_ai.complete(
-        [{"role": "system", "content": system}, *cloudflare_ai.limited_history(history, profile),
-         {"role": "user", "content": user_content}],
-        max_tokens=1250 if deep else 950, json_mode=bool(deep), direct_answer=not deep,
-    )
+    messages = [{"role": "system", "content": system}, *cloudflare_ai.limited_history(history, profile),
+                {"role": "user", "content": user_content}]
+    model_used = cloudflare_ai.MODEL
+    if birth_chart and not deep and not image_b64:
+        # Use the same verified direct stream as chat. Wait for its real end
+        # before returning the existing JSON envelope; never pass off partial
+        # prose as a complete reading or retry after visible model output.
+        parts = []
+        for part in cloudflare_ai.stream_text(messages, max_tokens=640):
+            parts.append(str(part))
+            model_used = getattr(part, "model_id", model_used)
+        raw = "".join(parts)
+    else:
+        raw = cloudflare_ai.complete(messages, max_tokens=1250 if deep else 950,
+                                     json_mode=bool(deep), direct_answer=not deep)
+        model_used = getattr(raw, "model_id", model_used)
     if not deep:
         # The chat UI only needs a readable conclusion. The API constructs the
         # response envelope itself, so a model cannot omit its required fields.
         parsed = _normalize({"status": "ready", "result": {"core_conclusion": raw.strip()}})
-        parsed["_model_used"] = getattr(raw, "model_id", cloudflare_ai.MODEL)
+        parsed["_model_used"] = model_used
         parsed["_tier"] = "instant"
         return parsed
     try:
@@ -828,7 +840,7 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         parsed = _normalize(candidate)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise cloudflare_ai.InferenceError(502, "模型未返回有效的推演格式。") from None
-    parsed["_model_used"] = getattr(raw, "model_id", cloudflare_ai.MODEL)
+    parsed["_model_used"] = model_used
     parsed["_tier"] = "thinking" if deep else "instant"
     return parsed
 
