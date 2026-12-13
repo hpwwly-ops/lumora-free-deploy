@@ -8,3 +8,4 @@ langchain>=1.2.15
 langchain-openai>=1.2.1
 langchain-anthropic>=1.4.1
 psycopg[binary]>=3.2,<4
+lunar-python==1.5.0
