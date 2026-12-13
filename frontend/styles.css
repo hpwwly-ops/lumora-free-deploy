@@ -1265,3 +1265,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   background: rgba(255,255,255,0.06);
 }
 .target-chip-x:active { background: rgba(255,255,255,0.15); }
+
+/* Keep interim text and the persisted answer visually identical. */
+.stream-message, .assistant-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
+.composer-send:disabled { opacity: .55; cursor: wait; }

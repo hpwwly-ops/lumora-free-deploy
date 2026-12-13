@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>引路人模型｜合作示範</title>
+  <link rel="stylesheet" href="./demo.css?v=1">
+  <script src="./demo.js?v=1" defer></script>
+</head>
+<body>
+  <main class="demo">
+    <header class="brand">
+      <a href="./" aria-label="回到引路人">引路人 <span>LUMORA</span></a>
+      <span class="tag">合作示範</span>
+    </header>
+    <section class="intro" aria-labelledby="heading">
+      <p class="eyebrow">命書之後，還能繼續問</p>
+      <h1 id="heading">同一張盤，<br class="mobile-break">接住下一個問題。</h1>
+      <p>選一個虛構案例，親手試問。實際由引路人排盤和回答，不需輸入客戶資料。</p>
+    </section>
+    <div class="cases" role="group" aria-label="選擇示範案例">
+      <button type="button" class="case" data-case="career" aria-pressed="true">
+        <span class="number">01</span><strong>換工作，但不能降薪</strong>
+        <small>同一張命盤，加入新的決策條件</small>
+      </button>
+      <button type="button" class="case" data-case="unknown" aria-pressed="false">
+        <span class="number">02</span><strong>不知道出生時辰</strong>
+        <small>看得見哪些已知、哪些不能斷</small>
+      </button>
+    </div>
+    <section class="workspace" aria-label="案例練習">
+      <aside class="facts">
+        <p class="eyebrow">虛構資料</p>
+        <div id="fixture"></div>
+        <div id="chart" hidden>
+          <h2>八字排盤</h2>
+          <dl id="pillars"></dl>
+          <p class="fine">按出生地鐘錶時間排盤，年月以節氣為界。空缺資料不猜填。</p>
+        </div>
+      </aside>
+      <div class="dialogue">
+        <div class="row-heading"><h2>示範對話</h2><button id="reset" class="plain" type="button">重來</button></div>
+        <p id="demo-status" class="status" role="status" aria-live="polite"></p>
+        <div id="turns" class="turns" aria-label="示範回覆"></div>
+        <button type="button" id="next" class="next"><span></span><span aria-hidden="true">→</span></button>
+      </div>
+    </section>
+    <footer>只使用本頁的虛構案例，不會讀取你的既有聊天室或個人命盤。命理內容供文化與反思參考。</footer>
+    <noscript>請開啟 JavaScript 才能操作合作示範。</noscript>
+  </main>
+</body>
+</html>

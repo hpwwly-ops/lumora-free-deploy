@@ -126,6 +126,69 @@
     }, 75000);
   }
 
+  async function askChatStream(payload, onDelta) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 75000);
+    let reader;
+    try {
+      const res = await fetch(`${API_BASE}/chat/stream`, {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "Accept": "text/event-stream"},
+        credentials: "include",
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (res.status === 401 && /^basic\b/i.test(res.headers.get("www-authenticate") || "")) {
+        throw new Error("site_auth");
+      }
+      _authGuard(res);
+      if (res.status === 429) throw new Error("rate_limited");
+      if ([502, 503, 504].includes(res.status)) throw new Error("not_ready");
+      if (!res.ok) throw new Error("invalid");
+      if (!res.body || !(res.headers.get("content-type") || "").includes("text/event-stream")) {
+        throw new Error("not_ready");
+      }
+      reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = "", answer = "", finished = false;
+      for (;;) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        pending += decoder.decode(value, {stream: true});
+        let boundary;
+        while ((boundary = pending.indexOf("\n\n")) >= 0) {
+          const line = pending.slice(0, boundary);
+          pending = pending.slice(boundary + 2);
+          if (!line.startsWith("data: ")) continue;
+          let frame;
+          try { frame = JSON.parse(line.slice(6)); }
+          catch { throw new Error("model_incomplete"); }
+          if (frame.kind === "delta" && typeof frame.text === "string") {
+            answer += frame.text;
+            onDelta(frame.text);
+          } else if (frame.kind === "error") {
+            const kind = {429:"rate_limited", 502:"model_incomplete", 504:"reply_timeout"}[frame.status];
+            throw new Error(kind || "server");
+          } else if (frame.kind === "done") {
+            finished = true;
+          }
+        }
+        if (finished) break;
+      }
+      if (!finished || !answer.trim()) throw new Error("model_incomplete");
+      return answer.trim();
+    } catch (err) {
+      if (controller.signal.aborted) throw new Error("reply_timeout");
+      if (err instanceof TypeError) throw new Error("network");
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (reader) {
+        try { await reader.cancel(); } catch { /* stream already closed */ }
+      }
+    }
+  }
+
   // ==================================================================
   // State
   // ==================================================================
@@ -248,49 +311,38 @@
   // 「真的在問」才走推演：要嘛命中推演關鍵詞，要嘛是夠長且帶疑問意圖的句子
   const QUESTION_MARKERS = /[?？]|嗎|呢$|怎麼|怎樣|如何|該不該|能不能|會不會|是不是|有沒有|為什麼|為何|要不要|可不可以|適不適合|好不好|行不行/;
 
-  // 明確要推演的關鍵詞（擴充版）
-  const DIVINATION_KEYWORDS = [
-    // 直接占卜術語
-    "占卜","起卦","卜卦","卦象","算命","命盤","命理","批命","看命",
-    "塔羅","抽牌","抽卦","抽簽","求籤","抽一","抽個","靈棋",
-    "八字","紫微","六爻","奇門","梅花","六壬","擇日","風水","堪輿","陰宅","祖墳",
-    "解夢","面相","掌相","看相","骨相",
-    // 請幫我…
-    "幫我算","幫我看","幫我占","請算","算算","算一算","算出","算看","幫算",
-    // 運勢
-    "運勢","流年","大運","小運","年運","月運","週運","今日運","今天運",
-    // 吉凶/方位
-    "吉凶","宜忌","化解","開運","旺","煞","桃花","財運","貴人","官司","劫數",
-    // 時間
-    "何時","幾時","何年","幾歲","幾月","幾號","哪年","哪月","哪天",
-    // 結果/未來導向
-    "會怎樣","會怎麼樣","結果怎樣","結果如何","成果如何","成果會","前景如何",
-    "未來如何","未來怎樣","以後怎樣","之後如何","將來如何",
-    "有沒有希望","有沒有機會","有沒有","能成功","有希望","有前途",
-    "適合嗎","能不能","行不行","好不好","該不該","可不可以","能否","是否能","可否",
-    "會不會","到底能","究竟能","有無",
-    // 情感/事業/財務
-    "這段感情","這份工作","這個投資","這次機會","這件事","這個項目","這個案子",
-    "創業","離婚","結婚","婚姻","換工作","轉職","買房","置產","投資",
-    // 命格/流年
-    "前途","命格","格局","大限","小限","流月","流日","事業運","感情運",
-    // 通用未來詢問
-    "怎麼看","你看","算一下","看一下","看看","能看出","推演","推算",
-  ];
+  const CHART_COMMAND = /算命|(?:排|看|讀|读|解|給|给|列|打開|打开).{0,8}(?:命[盤盘]|八字|四柱)|(?:命[盤盘]|八字|四柱).{0,8}(?:怎[麼么]|如何|分析|解[讀读])|\b(?:my birth chart|my bazi|bazi reading|four pillars reading)\b|^[請请]?(?:排[盤盘]|八字|四柱)[。！!]?$/i;
+  const CHART_DECLINED = /(?:先[別别]|不要|不用|不想|不需要|別|别).{0,4}(?:算命|排[盤盘]|看命[盤盘]|算八字)|^(?:[請请]問)?(?:算命|命[盤盘]|八字|四柱)(?:是|有)什[麼么]|(?:what is (?:bazi|a birth chart)|don.t (?:read|calculate) my birth chart)/i;
+  const TECH_QUESTION = /卡機|卡机|當機|当机|閃退|闪退|收不到回[覆复]|連線錯誤|连接错误|(?:網站|网站|網頁|网页|app).{0,8}(?:打不開|打不开|載入|载入|崩潰|崩溃|登入|报错|報錯)|(?:為什麼|为什么).{0,12}(?:[沒没]回|[沒没]幫我算)|rate limit|crash/i;
+
+  function shouldContinueChart(question, previous) {
+    if (!previous?.result?.birth_chart) return false;
+    const text = question.trim();
+    if (!text || CHART_DECLINED.test(text) || TECH_QUESTION.test(text)
+        || /^(?:換個話題|换个话题|先聊別的|先聊别的|不談這個|不谈这个)|(?:換|换)(?:一個人|一个人|另一位)|(?:他|她|伴侶|伴侣|我媽|我妈|我爸)(?:的命[盤盘]|的八字)/u.test(text)) return false;
+    const relatedConstraint = /^(?:但(?:是|我)?|不過|不过|(?:再)?補充|(?:再)?补充|如果|假如|假設|假设)/u.test(text)
+      && /工作|事[業业]|[轉转]職|[換换]工作|離[職职]|离职|[職职]涯|底薪|降薪|薪[資资水]|[條条]件|感情|婚姻|關係|关系|命[盤盘]|八字|時辰|时辰|時柱|时柱/u.test(text);
+    return relatedConstraint
+      || /^(?:那|所以)[，,\s]*(?:我)?(?:這週|这周|接下來|接下来|現在|现在)?(?:該|该|可以|要)(?:做|怎|先).{0,18}[？?。！!]?$/u.test(text)
+      || /^(?:(?:那|所以)[，,\s]*)?(?:(?:我的?|那個|那个|這個|这个)?(?:事[業业]|工作|感情|婚姻|[財财][運运]|[財财][務务]|人[際际]|未[來来]|明年|今年|流年|日主|日柱|[時时]柱)|[庚辛壬癸甲乙丙丁戊己][木火土金水])(?:.{0,10})[？?。！!]?$/u.test(question.trim())
+      || /^(?:這|这|那).{0,2}(?:代表什[麼么]|怎[麼么]理解|什[麼么]意思|有什[麼么]意思)[？?。！!]?$/u.test(question.trim())
+      || /^(?:and (?:work|career|relationships?|money|next year)|what does (?:this|that) mean)\??$/i.test(question.trim());
+  }
+
+  const TRADITIONAL_METHOD = /占卜|起卦|卜卦|卦象|抽[簽籤牌卦]|求[簽籤]|塔[羅罗]|靈棋|灵棋|八字|紫微|六爻|奇門|奇门|梅花易[數数]|六壬|太乙|風水|风水|擇日|择日|擇吉|择吉|堪輿|堪舆|解[夢梦]|面相|掌相|看相|命[盤盘格]|[運运]勢|运势|流年|大[運运]|[財财]運|财运|事[業业][運运]|感情[運运]|合[盤盘]/u;
+  const READING_ASK = /(?:幫|帮|請|请|想|可不可以|能不能)?.{0,3}(?:算|[測测]|占|看).{0,4}(?:事[業业]|感情|前途|姻緣|姻缘|桃花|未來|未来)/u;
+  const ABOUT_METHOD = /^(?:[請请]問|[請请]问)?(?:什[麼么]是|解[釋释]一下|定義一下)(?:占卜|八字|紫微|命[盤盘]|算命|塔[羅罗]|六爻)|(?:八字|紫微|塔[羅罗]|六爻|算命).{0,9}(?:差[別别]|有科[學学]依據|怎[麼么]運作|[發发]展史)/u;
 
   function isDivinationIntent(text) {
     const t = (text || "").trim();
-    if (!t) return false;
-    const hasKeyword = DIVINATION_KEYWORDS.some(k => t.includes(k));
-    // 1) 髒話／宣洩／反應詞／一字一句 → 閒聊，絕不起卦
-    //    （若同一句裡同時有明確推演關鍵詞，例如「幹，該不該離職」，仍視為在問，走推演）
-    if (!hasKeyword && VENT_PATTERNS.some(r => r.test(t))) return false;
-    // 2) 純問候／致謝／應答 → 閒聊
+    if (!t || CHART_DECLINED.test(t) || ABOUT_METHOD.test(t)) return false;
+    if (TECH_QUESTION.test(t) && !/(?:請|请|直接|還是|还是|幫|帮).{0,5}(?:排|算|看).{0,5}(?:命[盤盘]|八字|四柱|命)/u.test(t)) return false;
+    if (CHART_COMMAND.test(t)) return true;
     if (t.length <= 15 && CHAT_ONLY_PATTERNS.some(r => r.test(t))) return false;
-    // 3) 命中推演關鍵詞 → 推演
-    if (hasKeyword) return true;
-    // 4) 其餘：要「夠長」且「像在問問題」才推演；單純敘述、抱怨、閒聊 → /chat
-    return t.length > 10 && QUESTION_MARKERS.test(t);
+    if (!TRADITIONAL_METHOD.test(t) && VENT_PATTERNS.some(r => r.test(t))) return false;
+    // An ordinary decision is not a divination request. Active chart follow-ups
+    // are identified separately, from the preceding reply in this thread.
+    return TRADITIONAL_METHOD.test(t) || READING_ASK.test(t);
   }
 
   // 偵測「這句話」寫的是什麼語言／文字，讓回覆跟著訊息走、而不是跟著介面語言設定走
@@ -667,6 +719,16 @@
     if (msg.result) {
       const r = msg.result;
       let html = "";
+      if (r.birth_chart?.pillars) {
+        const chart = r.birth_chart;
+        const labels = state.lang === "en"
+          ? ["BaZi chart", "Year", "Month", "Day", "Hour", "Day master", "Not determined", "Local civil time; solar terms mark year and month boundaries."]
+          : state.lang === "zh-Hans"
+          ? ["八字命盘", "年柱", "月柱", "日柱", "时柱", "日主", "未确定", "按出生地钟表时间排盘，年月以节气为界。"]
+          : ["八字命盤", "年柱", "月柱", "日柱", "時柱", "日主", "未確定", "按出生地鐘錶時間排盤，年月以節氣為界。"];
+        const columns = ["year", "month", "day", "hour"].map((key, i) => `${labels[i + 1]}：${escapeHtml(chart.pillars[key] || labels[6])}`);
+        html += `<div class="reading-block"><div class="reading-block-title">${labels[0]}</div><div>${columns.join("　")}</div><div>${labels[5]}：${escapeHtml(chart.day_master || labels[6])}</div><small>${labels[7]}</small></div>`;
+      }
         if (r.core_conclusion) {
         html += `<div>${escapeHtml(r.core_conclusion)}</div>`;
       }
@@ -693,7 +755,7 @@
       }
       return html;
     }
-    return escapeHtml(msg.content || "");
+    return '<div class="assistant-plain">' + escapeHtml(msg.content || "") + '</div>';
   }
 
   function escapeHtml(s) {
@@ -701,7 +763,20 @@
     return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
   }
 
+  let questionPending = false;
+  function setQuestionPending(value) {
+    questionPending = value;
+    for (const id of ["#btn-send-home", "#btn-send-chat"]) {
+      const btn = $(id);
+      if (btn) btn.disabled = value;
+    }
+  }
+
   async function sendQuestion(question) {
+    if (questionPending) return;
+    setQuestionPending(true);
+    let liveText = "";
+    let liveBubble;
     let chat = getActiveChat();
     if (!chat) chat = newChat(question);
 
@@ -726,10 +801,12 @@
     showTypingBubble();
 
     // 近 6 輪歷史（只傳文字，不傳圖片 dataUrl）
-    const history = chat.messages.slice(-12, -1).map(m => ({ role: m.role, content: m.content || "" }));
+    const history = chat.messages.slice(0, -1).filter(m => !m.incomplete).slice(-12).map(m => ({ role: m.role, content: m.content || "" }));
 
     // 合盤對象只在「真的在問」時注入推演；不再強制每句話都起卦（「操你媽」不是在算你媽）
-    const useDivination = isDivinationIntent(question);
+    const previous = chat.messages.slice(0, -1).reverse().find(m => m.role === "assistant");
+    const followUpChart = shouldContinueChart(question, previous) && !CHART_DECLINED.test(question);
+    const useDivination = isDivinationIntent(question) || followUpChart;
     // 這句話用什麼語言寫的 → 回覆就用什麼語言（介面語言只是後備）
     const msgLang = detectMessageLang(question);
 
@@ -745,7 +822,8 @@
           visionDesc = vData.description;
         }
         // vision 描述 + 合盤對象命盤，一併注入 question；/divine 不帶 image_b64（避免 nginx 413）
-        const targetBlock = _targetToBlock(state.targetProfile);
+        const ownChart = CHART_COMMAND.test(question) && !/(?:合[盤盘]|(?:他|她|對方|对方|我媽|我妈|我爸|我老婆|我先生)(?:的命[盤盘]|的八字)|(?:幫|帮)(?:他|她|我媽|我妈|我爸|對方|对方))/u.test(question);
+        const targetBlock = ownChart || followUpChart ? "" : _targetToBlock(state.targetProfile);
         let divineQuestion = question;
         if (targetBlock) divineQuestion += `\n\n${targetBlock}`;
         if (visionDesc) divineQuestion += `\n\n【用戶上傳圖片（Vision 解析）】\n${visionDesc}`;
@@ -758,6 +836,7 @@
           language: state.lang,
           message_lang: msgLang,
           use_thinking: false,
+          follow_up_birth_chart: followUpChart,
         });
         if (data.status === "ok" && data.result) {
           const r = data.result;
@@ -780,30 +859,38 @@
         const chatMessage = _tp
           ? `${question}\n\n（背景提示：用戶目前設定的合盤對象是「${(_tp.name ? _tp.name + "・" : "") + _tp.relation}」；只有在用戶這句話明顯指向此人時才參考，否則忽略、不要主動提起。）`
           : question;
-        data = await askJSON("/chat", {
+        const answer = await askChatStream({
           message: chatMessage,
           profile: state.profile,
           chat_history: history,
           language: state.lang,
           message_lang: msgLang,
+        }, delta => {
+          liveText += delta;
+          if (getActiveChat()?.id !== chat.id || !$("#screen-chat")?.classList.contains("active")) return;
+          const list = $("#chat-list");
+          if (!liveBubble?.isConnected) {
+            removeTypingBubble();
+            liveBubble = document.createElement("div");
+            liveBubble.className = "msg assistant stream-message";
+            list.appendChild(liveBubble);
+          }
+          const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 100;
+          liveBubble.textContent = liveText;
+          if (nearBottom) list.scrollTop = list.scrollHeight;
         });
-        if (data.status === "ok" && data.reply) {
-          chat.messages.push({ role: "assistant", content: data.reply });
-        } else if (data.detail) {
-          chat.messages.push({ role: "assistant", content: data.detail });
-        } else {
-          chat.messages.push({ role: "assistant", content: data.error || t("err_incomplete") });
-        }
+        chat.messages.push({role:"assistant",content:answer});
       }
     } catch (err) {
       if (err.message !== "auth_expired") {
         if (["not_ready", "network", "reply_timeout"].includes(err.message)) apiReadyAt = 0;
-        chat.messages.push({ role: "assistant", content: apiErrorText(err) });
+        chat.messages.push({ role: "assistant", content: liveText.trim() ? liveText.trim() + "\n\n" + apiErrorText(err) : apiErrorText(err), incomplete: true });
       }
     } finally {
+      setQuestionPending(false);
       removeTypingBubble();
       saveState();
-      renderChatList();
+      if (getActiveChat()?.id === chat.id && $("#screen-chat")?.classList.contains("active")) renderChatList();
     }
   }
 
@@ -1344,6 +1431,7 @@
     btn.addEventListener("click", doSend);
 
     function doSend() {
+      if (questionPending) return;
       const text = ta.value.trim();
       if (!text && !_pendingImage) return;
       ta.value = ""; autosizeTextarea(ta);
