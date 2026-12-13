@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .. import cloudflare_ai
+from .conversation_guidance import CARE_TONE
 
 logger = logging.getLogger(__name__)
 
@@ -515,12 +516,16 @@ def run_llm_divination(
     deep_reasoning: bool = False,
     model: Optional[str] = None,
     image_b64: Optional[str] = None,
+    birth_chart: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if cloudflare_ai.enabled():
         return _run_cloudflare_divination(
             profile, question, language, clarification_answers,
-            conversation_history, deep_reasoning, image_b64,
+            conversation_history, deep_reasoning, image_b64, birth_chart,
         )
+    if birth_chart:
+        # Display the computed chart without silently selecting a paid interpreter.
+        raise cloudflare_ai.InferenceError(503, "免費解讀模型目前未啟用。")
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY 未設定，請檢查 .env")
@@ -728,7 +733,7 @@ def run_llm_divination(
     return parsed
 
 
-def _run_cloudflare_divination(profile, question, language, clarifications, history, deep, image_b64):
+def _run_cloudflare_divination(profile, question, language, clarifications, history, deep, image_b64, birth_chart=None):
     # Scope facts to the requested reading. Never forward the profile record, labels,
     # name, coordinates, id, account fields, occupation, or saved image records.
     cal = profile.get("timezone_calibration")
@@ -747,7 +752,7 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
     question = cloudflare_ai.trim_pasted_profile(question, profile) or "［未提供問題］"
     # Unlike the legacy mode, this profile's missing birth time is not inferred.
     language_name = cloudflare_ai.response_language(language)
-    if not known_time and re.search(r"時柱|时柱|出生時辰|出生时辰|hour pillar|birth (hour|time)", question, re.I):
+    if not birth_chart and not known_time and re.search(r"時柱|时柱|出生時辰|出生时辰|hour pillar|birth (hour|time)", question, re.I):
         missing = {
             "English": "The birth time is unknown, so the hour pillar cannot be determined.",
             "简体中文": "没有出生时辰，不能确定时柱。",
@@ -761,6 +766,7 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
         "只用實際收到的資料；不得反推出生時間、虛構命盤、古籍引文、參考來源或置信度，"
         "不要做確定性的未來、醫療、金融或法律斷言。時辰空白時不可定時柱或依時柱斷事。"
         "圖片只允許描述可見內容，不按臉相推測人的性格、健康或命運。"
+        + CARE_TONE
     )
     structured_instruction = (
         "直接回覆，不要花篇幅列出推理步驟、不寫章節或古籍引言。"
@@ -772,9 +778,17 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
     )
     direct_instruction = (
         "只輸出給使用者看的文字，不輸出 JSON、程式碼、推理過程或引文。"
-        "用二至四句：先就問題給一點反思，接著給一個具體、低風險而可做的下一步。"
+        "用二至四句：先正面回答問題，接著給一個具體、低風險而可做的下一步。"
         "若資料不完整，指出限制，仍可先給一般方向；不要用無關反問代替回答。"
     )
+    if birth_chart:
+        base_instructions += (
+            "服務端已把八字算好，介面會另外顯示四柱。在回覆裡點名所附八字的日主或另一個實際已知的柱，"
+            "按最新問題解讀其具體傳統象徵，再給一項對應到該人眼前處境的選擇或行動。"
+            "不要只說命理不能預測、不要改題去做情緒管理。空欄就是未知；不編造其他干支、時柱、流年或大運。"
+            "亞斯伯格、自閉症或其他診斷不是命盤能決定或解釋的事；若被問到，用一句話分開這兩件事後繼續解盤。"
+            "短追問延續之前主題，不要重排或重複要求已提供的資料。"
+        )
     system = base_instructions + (structured_instruction if deep else direct_instruction)
     extra = {}
     for key, value in (clarifications or {}).items():
@@ -782,7 +796,9 @@ def _run_cloudflare_divination(profile, question, language, clarifications, hist
             break
         if isinstance(value, str):
             extra[f"clarification_{len(extra) + 1}"] = cloudflare_ai.trim_pasted_profile(value, profile)[:160]
-    text = json.dumps({"question": question, "available_facts": facts, "clarifications": extra},
+    text = json.dumps({"question": question,
+                       "available_facts": {"computed_birth_chart": birth_chart} if birth_chart else facts,
+                       "clarifications": extra},
                       ensure_ascii=False)
     if image_b64:
         user_content = [{"type": "text", "text": text}, cloudflare_ai.inline_image(image_b64)]
