@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse as _JSONResponse
 
 from yinluren.api.routes import router
+from yinluren import public_trial
 from yinluren.db import init_db, purge_delivery_demo_profiles
 
 
@@ -68,9 +69,11 @@ app.add_middleware(
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     is_health_check = request.url.path == "/healthz" and request.method in {"GET", "HEAD"}
+    is_public_trial = (request.method, request.url.path) in public_trial.PATHS
     if (
         _basic_auth_enabled
         and not is_health_check
+        and not is_public_trial
         and not _valid_basic_authorization(request.headers.get("Authorization", ""))
     ):
         response = _JSONResponse(
@@ -100,6 +103,11 @@ async def security_headers(request: Request, call_next):
         "https://api.anthropic.com https://generativelanguage.googleapis.com; "
         "frame-ancestors 'none';"
     )
+    if is_public_trial:
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        response.headers["Content-Security-Policy"] = public_trial.CSP
     return response
 
 # ─── 簡易 Rate Limiter（無外部依賴）───
@@ -131,6 +139,7 @@ def rate_limit(request: Request, limit: int = 30, window_sec: int = 60):
 
 # ─── 路由 ───
 app.include_router(router)
+app.include_router(public_trial.router)
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
