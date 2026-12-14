@@ -64,6 +64,9 @@ Case = Literal["career", "unknown"]
 Question = Annotated[str, Field(min_length=1, max_length=320)]
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
 ASK = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+LIST_TITLE = "列出引路人虛構案例"
+CHART_TITLE = "查看引路人排好的八字命盤"
+READING_TITLE = "請引路人解讀虛構案例"
 
 mcp = FastMCP(
     name="引路人｜八字示範",
@@ -157,13 +160,13 @@ class ReadingResult(BaseModel):
     message: str | None = None
 
 
-@mcp.tool(title="列出引路人虛構案例", annotations=READ, structured_output=True)
+@mcp.tool(title=LIST_TITLE, annotations=READ.model_copy(update={"title": LIST_TITLE}), structured_output=True)
 def list_yinluren_cases() -> CaseList:
     """List selectable fictional BaZi demo cases and their suggested questions."""
     return CaseList(cases=trial.trial_cases())
 
 
-@mcp.tool(title="查看引路人排好的八字命盤", annotations=READ, structured_output=True)
+@mcp.tool(title=CHART_TITLE, annotations=READ.model_copy(update={"title": CHART_TITLE}), structured_output=True)
 def get_yinluren_chart(case: Case) -> CaseCard:
     """Get a deterministic chart for one fictional case, without guessing missing pillars."""
     return CaseCard(**trial.trial_cases()[case])
@@ -192,7 +195,7 @@ def answer(case: Case, question: str) -> dict:
         trial._release()
 
 
-@mcp.tool(title="請引路人解讀虛構案例", annotations=ASK, structured_output=True)
+@mcp.tool(title=READING_TITLE, annotations=ASK.model_copy(update={"title": READING_TITLE}), structured_output=True)
 def ask_yinluren_case(case: Case, question: Question) -> ReadingResult:
     """Interpret a fictional chart using Yinluren; external inference receives the fictional question. Do not transmit personal details."""
     return ReadingResult(**answer(case, question))
