@@ -6,6 +6,8 @@ import time
 import threading
 from base64 import b64decode
 from collections import defaultdict
+from contextlib import asynccontextmanager
+from starlette.routing import Route
 from hmac import compare_digest
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -13,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse as _JSONResponse
 
 from yinluren.api.routes import router
-from yinluren import public_trial
+from yinluren import public_trial, platform_connector
 from yinluren.db import init_db, purge_delivery_demo_profiles
 
 
@@ -48,7 +50,14 @@ def _valid_basic_authorization(header: str) -> bool:
     return bool(separator) and username_matches and password_matches
 
 
-app = FastAPI(title="Lumora", version="0.1.0")
+@asynccontextmanager
+async def lifespan(_app):
+    on_startup()
+    async with platform_connector.mcp.session_manager.run():
+        yield
+
+
+app = FastAPI(title="Lumora", version="0.1.0", lifespan=lifespan)
 
 # ─── CORS（修正：allow_credentials 不可與 allow_origins=["*"] 並用）───
 _raw_origins = os.environ.get("ALLOWED_ORIGINS", "")
@@ -70,10 +79,12 @@ app.add_middleware(
 async def security_headers(request: Request, call_next):
     is_health_check = request.url.path == "/healthz" and request.method in {"GET", "HEAD"}
     is_public_trial = (request.method, request.url.path) in public_trial.PATHS
+    is_connector = (request.method, request.url.path) in platform_connector.PATHS
     if (
         _basic_auth_enabled
         and not is_health_check
         and not is_public_trial
+        and not is_connector
         and not _valid_basic_authorization(request.headers.get("Authorization", ""))
     ):
         response = _JSONResponse(
@@ -140,6 +151,8 @@ def rate_limit(request: Request, limit: int = 30, window_sec: int = 60):
 # ─── 路由 ───
 app.include_router(router)
 app.include_router(public_trial.router)
+app.include_router(platform_connector.router)
+app.router.routes.append(Route("/mcp", platform_connector.asgi, methods=["POST", "GET", "DELETE"]))
 
 
 @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
@@ -147,7 +160,6 @@ def healthcheck():
     return {"status": "ok"}
 
 
-@app.on_event("startup")
 def on_startup():
     init_db()
     if not _env_enabled("LUMORA_SKIP_DEMO_PURGE"):
