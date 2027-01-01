@@ -6,7 +6,7 @@ export const BJ = 8 * 3600e3;
 const solarOf = (w) => globalThis.Solar.fromYmdHms(w.y, w.m, w.d, w.h, w.mi, w.s || 0);
 const solarMs = (s) => Date.UTC(s.getYear(), s.getMonth() - 1, s.getDay(), s.getHour(), s.getMinute(), s.getSecond());
 const TRAD = { 惊蛰: '驚蟄', 谷雨: '穀雨', 小满: '小滿', 芒种: '芒種', 处暑: '處暑' };
-const termName = (n) => TRAD[n] || n;
+export const termName = (n) => TRAD[n] || n;
 
 /** utc 時刻的年柱、月柱與前後節 */
 export function termPillars(utc) {

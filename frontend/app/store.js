@@ -1,5 +1,5 @@
 // 資料存放：在 Claude 頁面裡存到自己帳號的私人區；其他地方存在這個瀏覽器。
-const K = 'lumora.v2'; let mem = {}, col = null, where = 'memory', timer = {};
+const K = globalThis.document?.documentElement?.dataset.mode === 'visitor' ? 'lumora.try' : 'lumora.v2'; let mem = {}, col = null, where = 'memory', timer = {};
 const local = () => { try { localStorage.setItem(K, JSON.stringify(mem)); } catch { /* 隱私模式 */ } };
 export const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (x) => x.toString(16).padStart(2, '0')).join('');
 export const all = (kind) => Object.values(mem).filter((x) => x.kind === kind).sort((a, b) => b.at - a.at);

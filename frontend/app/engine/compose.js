@@ -11,8 +11,8 @@ export function offline(q, dom, shape, ev) {
   else P.push(b ? `${b.t}。${b.n}。` : '', z ? `${z.t}。${z.n}。` : '', other ? `放到現在來看，${other.t}，${other.n}。` : '', best && shape === 'how' ? `要動手，${best.t}。` : '');
   return P.filter(Boolean).join('\n\n').replace(/。+/g, '。').replace(/；。/g, '。');
 }
-export const offlineCouncil = (cc, dom) => ({ total: cc.verdict === '分歧' ? `三邊看法不同，${DOMAIN[dom][0]}這件事現在還有變數，先做可以回頭的那一步。` : `三邊${cc.verdict}。${cc.pos > cc.neg ? '可以往前走，把條件談清楚。' : cc.neg ? '先把腳步放慢，補上缺的條件。' : '結果多半看你怎麼做，不是看時機。'}`,
-  views: cc.rows.map((r) => ({ sys: r.sys, text: `${r.fact}，看起來${LEAN[r.lean]}。` })), same: cc.verdict === '分歧' ? '' : cc.verdict, diff: cc.verdict === '分歧' ? cc.rows.filter((r) => r.lean).map((r) => `${r.sys}${LEAN[r.lean]}`).join('，') : '', risk: '', when: '', step: '' });
+export const offlineCouncil = (cc, dom) => ({ total: cc.verdict === '分歧' ? `幾套看法不同，${DOMAIN[dom][0]}這件事現在還有變數，先做可以回頭的那一步。` : `${cc.rows.length} 套看下來${cc.verdict}。${cc.pos > cc.neg ? '可以往前走，把條件談清楚。' : cc.neg ? '先把腳步放慢，補上缺的條件。' : '結果多半看你怎麼做，不是看時機。'}`,
+  views: cc.rows.map((r) => ({ sys: r.sys, text: `${r.fact}，看起來${LEAN[r.lean]}。` })), same: cc.pos && cc.neg ? '' : cc.verdict, diff: cc.pos && cc.neg ? cc.rows.filter((r) => r.lean).map((r) => `${r.sys}${LEAN[r.lean]}`).join('，') : '', risk: '', when: '', step: '' });
 export function dayLine(t) {
   const d = ['work', 'money', 'love', 'self'].sort((a, b) => t.s[b].v - t.s[a].v), hi = d[0], lo = d[3], g = TG[t.god], h = TG[t.bgod];
   const head = t.s.all >= 56 ? { 比肩:'今天有人同行，事情別自己扛',劫財:'今天敢拚，先把上限講好',食神:'今天適合把作品拿出來',傷官:'今天點子多，挑一個講清楚',偏財:'今天門會多開幾扇',正財:'今天做多少，收多少',七殺:'今天有壓力，也有速度',正官:'今天適合把事情談定',偏印:'今天適合想通一件事',正印:'今天有人願意教你' }[t.god]

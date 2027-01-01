@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse as _JSONResponse
 
 from yinluren.api.routes import router
-from yinluren import public_trial, platform_connector, reading_api
+from yinluren import public_trial, platform_connector, reading_api, visitor_app
 from yinluren.db import init_db, purge_delivery_demo_profiles
 
 
@@ -79,11 +79,13 @@ app.add_middleware(
 async def security_headers(request: Request, call_next):
     is_health_check = request.url.path == "/healthz" and request.method in {"GET", "HEAD"}
     is_public_trial = (request.method, request.url.path) in public_trial.PATHS
+    is_visitor = visitor_app.is_public(request.method, request.url.path)
     is_connector = (request.method, request.url.path) in platform_connector.PATHS
     if (
         _basic_auth_enabled
         and not is_health_check
         and not is_public_trial
+        and not is_visitor
         and not is_connector
         and not _valid_basic_authorization(request.headers.get("Authorization", ""))
     ):
@@ -119,6 +121,8 @@ async def security_headers(request: Request, call_next):
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Robots-Tag"] = "noindex, nofollow"
         response.headers["Content-Security-Policy"] = public_trial.CSP
+    if is_visitor:
+        visitor_app.headers_for(request.url.path, response)
     return response
 
 # ─── 簡易 Rate Limiter（無外部依賴）───
@@ -150,6 +154,7 @@ def rate_limit(request: Request, limit: int = 30, window_sec: int = 60):
 
 # ─── 路由 ───
 app.include_router(router)
+app.include_router(visitor_app.router)   # /try 由新版接手；舊的 /api/v1/try、/try.css、/try.js 照舊
 app.include_router(public_trial.router)
 app.include_router(platform_connector.router)
 app.include_router(reading_api.router)

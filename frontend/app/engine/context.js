@@ -6,6 +6,20 @@ import { majors, flow, starText } from './ziwei.js';
 import { DM, TG, STAR, PALACE, HUA, DOMAIN } from './text.js';
 import { meihua } from './liuyao.js';
 import { BRANCHES } from './core.js';
+import { SIGN } from '../data/world-text.js';
+import { bazi, termName } from './bazi.js';
+import { qimen, readQimen, liuren, readLiuren, taiyiYear, readTaiyi } from './san.js';
+import { heluo, nine, huangji, xuanDay, starName } from './tianren.js';
+import { localTz } from './time.js';
+const solMs = (s) => Date.UTC(s.getYear(), s.getMonth() - 1, s.getDay(), s.getHour(), s.getMinute(), s.getSecond()) - 8 * 36e5, bj = (ms) => { const d = new Date(ms + 8 * 36e5); return globalThis.Solar.fromYmdHms(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()).getLunar(); };
+/** 此刻的日柱、時柱與節氣（三式用，晚上十一點換日） */
+export function moment(ms = Date.now(), tz = localTz()) { const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(ms).map((x) => [x.type, +x.value])), c = bazi({ y: p.year, m: p.month, d: p.day, h: p.hour, mi: p.minute, tz, lon: 0, sex: '男', solar: false, zi: 'zi23' }); return { day: c.pillars.day.gz, hour: c.pillars.hour.gz, term: termName(bj(ms).getPrevJieQi().getName()), h: p.hour, text: `${p.month}/${p.day} ${String(p.hour).padStart(2, '0')}:${String(p.minute).padStart(2, '0')}` }; }
+export const nowQimen = (m = moment()) => qimen(m.day, m.hour, m.term), nowLiuren = (m = moment()) => liuren(m.day, m.hour, m.term);
+export function solstice(ms = Date.now()) { const y = new Date(ms).getUTCFullYear(); return [y, y - 1].map((a) => solMs(globalThis.Solar.fromYmdHms(a, 12, 28, 12, 0, 0).getLunar().getPrevJieQi().getSolar())).find((t) => t <= ms); }
+/** 立春年的本命太歲年：八字年柱所屬的年份 */
+const birthYear = (c) => { const i = c.input; return c.pillars.year && yearPillar(i.y) !== c.pillars.year.gz ? i.y - 1 : i.y; };
+/** 河洛、天人、太乙：跟人有關的三套，年份以立春起算 */
+export function sky(c, w, ms = Date.now()) { const by = baziYear(w), b = birthYear(c); return { by, b, he: heluo(Object.assign(c, { by: b }), by), nine: c.pillars.year ? nine(b, c.input.sex === '男', by) : null, hj: huangji(by), ty: taiyiYear(by), tr: readTaiyi(taiyiYear(by)), xuan: xuanDay(ms, solstice(ms)) }; }
 
 const KEY = [
   ['love', /感情|戀|愛|婚|伴侶|老公|老婆|先生|太太|男友|女友|對象|曖昧|分手|復合|桃花|另一半|家人|爸|媽|小孩|孩子|朋友|人際|love|marri|partner/i],
@@ -21,7 +35,7 @@ export const shapeOf = (q) => /什麼時候|何時|哪個月|幾月|哪年|多�
 const PAL = { work: ['官祿宮', '父母宮', '遷移宮', '命宮'], money: ['財帛宮', '田宅宮', '兄弟宮', '福德宮'], love: ['夫妻宮', '福德宮', '交友宮', '子女宮'], self: ['福德宮', '命宮', '疾厄宮', '遷移宮'] };
 const GRP = { work: ['官殺', '印星', '食傷'], money: ['財星', '食傷', '比劫'], love: null, self: ['印星', '食傷', '比劫'] };
 
-export function pool(c, z, dom, w) {
+export function pool(c, z, dom, w, W, X) {
   const out = [], add = (sys, id, t, n) => out.push({ sys, id: sys + ':' + id, t, n });
   const s = c.strength, all = ['year', 'month', 'day', 'hour'].filter((r) => c.pillars[r]);
   const gods = all.flatMap((r) => [...(r === 'day' ? [] : [{ g: c.pillars[r].god, at: ROLE_ZH[r][0] + '干' + c.pillars[r].stem, top: true }]), ...c.pillars[r].hidden.map((h, i) => ({ g: h.god, at: ROLE_ZH[r][0] + '支藏' + h.s, top: false, main: !i }))]);
@@ -47,6 +61,20 @@ export function pool(c, z, dom, w) {
   const ms = nextMonths(c, w, 12).map((m) => ({ ...m, s: score(c, monthLayers(c, m.by, m))[dom] })), hi = [...ms].sort((a, b) => b.s.v - a.s.v), ml = (m) => `${m.y} 年 ${m.from.m}/${m.from.d} 到 ${m.to.m}/${m.to.d}`;
   add('時運', 'best', `接下來一年${DOMAIN[dom][0]}面較順：${hi.slice(0, 2).sort((a, b) => a.y - b.y || a.m - b.m).map((m) => `${ml(m)}（${m.gz}月）`).join('、')}`, hi[0].s.why.filter((x) => x.p > 0 && x.key !== 'base').slice(0, 2).map((x) => x.t).join('；'));
   const lo = hi[hi.length - 1]; add('時運', 'low', `較需要放慢：${ml(lo)}（${lo.gz}月）`, lo.s.why.filter((x) => x.p < 0 && x.key !== 'base').slice(0, 2).map((x) => x.t).join('；'));
+  if (W) { const f = (b) => W.west.list.find((x) => x.b === b), pl = f({ love: 'Venus', work: 'Saturn', money: 'Jupiter', self: 'Moon' }[dom]);
+    if (!pl.unsure) add('世界', 'w' + pl.b, `西洋星盤${pl.n}在${pl.sign}${pl.house ? `第 ${pl.house} 宮` : ''}`, `${pl.see}：${SIGN[pl.s][1]}；留意${SIGN[pl.s][2]}`);
+    if (!W.ved.unsure) add('世界', 'nak', `印度月宿${W.ved.name.split(' ')[0]}${W.ved.cur ? `，現在走${W.ved.cur.n}大運` : ''}`, `${W.ved.t}${W.ved.cur ? `；這段時間的主題是${W.ved.cur.t}` : ''}`);
+    add('世界', 'six', `六星占術${W.six.star}，今年走「${W.six.now}」`, W.six.t); add('世界', 'num', `生命數 ${W.num.life}，今年是個人年 ${W.num.py}`, `${W.num.lt[0]}，提醒是${W.num.lt[1]}；今年的主題是${W.num.pt}`);
+    add('世界', 'maya', `瑪雅曆日 ${W.maya.tone} ${W.maya.sign}`, `${W.maya.t}；數字 ${W.maya.tone} 是「${W.maya.toneT}」`); if (W.hd) add('世界', 'hd', `人類圖算法的類型是${W.hd.type}`, `${W.hd.tt}；做決定時${W.hd.at}`); }
+  if (X) {
+    const { he, nine: n, hj, ty, tr } = X.sky, q = readQimen(X.q, dom), l = readLiuren(X.l, dom, c.input.sex);
+    if (he) { add('河洛', 'xian', `河洛理數先天${he.xian.full}，元堂第 ${he.yt} 爻`, `${he.xian.t}；前半生的功課，${he.xian.step}`); if (he.cur) add('河洛', 'cur', `河洛大限走到${he.cur.hex}第 ${he.cur.i} 爻（${he.cur.y0} 到 ${he.cur.y1}）`, he.cur.w === '先天' ? `還在先天卦裡，靠原本的本事走；到 ${he.luck[6].y0} 年換到後天${he.hou.full}` : `已經走到後天${he.hou.full}，${he.hou.t}`); }
+    if (n) add('天人', 'nine', `九宮年命${starName(n.star)[0]}，${X.sky.by} 年走到${n.palN}`, n.t);
+    if (hj.g) add('天人', 'year', `皇極經世 ${hj.y} 值年卦${hj.g.full}`, `大環境的樣子：${hj.g.t}`);
+    add('太乙', 'ty', `太乙年計 ${ty.y} 年，太乙在${ty.dir}，主算 ${ty.zhu}、客算 ${ty.ke}`, `${tr.who}；${tr.pace}`);
+    add('奇門', 'u', `此刻奇門${X.q.title}，${q.label}，落${q.u.dir}方，${q.u.star}${q.u.god}`, `${q.lean}；${q.door}。可以用的方位是${q.good.map((g) => g.dir).join('、') || '沒有特別突出的'}`);
+    add('六壬', 'tr', `此刻六壬${X.l.title}，三傳${X.l.tr.map((t) => t.b).join('')}`, `${l.flow.join('，')}；應期參考${l.when}`);
+  }
   return out;
 }
 /** 先列跟結論同方向的理由 */
@@ -58,6 +86,7 @@ export function pick(list, used, shape, n = 7) {
   const order = shape === 'when' ? ['時運', '時運', '八字', '紫微'] : shape === 'why' ? ['八字', '紫微', '八字', '時運'] : ['八字', '紫微', '時運'];
   const q = {}; for (const s of ['八字', '紫微', '時運']) q[s] = list.filter((x) => x.sys === s).map((x, i) => [x, (used[x.id] || 0) * 100 + i]).sort((a, b) => a[1] - b[1]).map((x) => x[0]);
   const out = []; for (let i = 0; out.length < n && i < 40; i++) { const x = q[order[i % order.length]].shift(); if (x) out.push(x); }
+  const side = list.filter((x) => !['八字', '紫微', '時運'].includes(x.sys)).map((x, i) => [x, (used[x.id] || 0) * 100 + i]).sort((a, b) => a[1] - b[1]).map((x) => x[0]), seen = new Set(); for (const x of side) { if (seen.size >= 2) break; if (!seen.has(x.sys) || side.every((y) => y.sys === x.sys)) { seen.add(seen.has(x.sys) ? x.id : x.sys); out.push(x); } }
   if (shape === 'when') for (const id of ['時運:best', '時運:low']) { const x = list.find((y) => y.id === id); if (x && !out.includes(x)) out.unshift(x); }
   return out;
 }
@@ -70,14 +99,18 @@ export function zwLean(z, dom, w) {
   return { v, lean: v >= 1.5 ? 1 : v <= -1.5 ? -1 : 0, why, name, stars: m.stars.map(starText).join('、') || '無主星' };
 }
 export const lunarNums = (w, h) => { const L = globalThis.Solar.fromYmdHms(w.y, w.m, w.d, 12, 0, 0).getLunar(), yb = BRANCHES.indexOf(L.getYearZhi()) + 1, hb = Math.floor(((h + 1) % 24) / 2) + 1, a = yb + Math.abs(L.getMonth()) + L.getDay(); return { up: a, low: a + hb, mv: a + hb, how: `以發問的時間起卦：年支數${yb}＋農曆${Math.abs(L.getMonth())}月＋${L.getDay()}日得${a}，加時辰數${hb}得${a + hb}` }; };
-/** 三術會參：三套算法各自給方向，由程式比對一致或分歧 */
-export function council(c, z, dom, w, h) {
+/** 眾術會參：每套算法各自給方向，由程式比對一致或分歧 */
+export function council(c, z, dom, w, h, W, X) {
   const by = baziYear(w), ys = score(c, yearLayers(c, by))[dom], rows = [];
   rows.push({ sys: '八字', see: '本命與流年', lean: ys.v >= 55 ? 1 : ys.v < 45 ? -1 : 0, fact: `${by} ${yearPillar(by)}年，${DOMAIN[dom][0]}面 ${ys.v}，${level(ys.v)}`, why: agree(ys).slice(0, 3).map((x) => `${x.t}（${x.p > 0 ? '+' : ''}${x.p}）`) });
   if (z) { const k = zwLean(z, dom, w); rows.push({ sys: '紫微', see: k.name, lean: k.lean, fact: `${k.name}：${k.stars}`, why: k.why.slice(0, 4).map((x) => `${x.t}（${x.p > 0 ? '+' : ''}${x.p}）`) }); }
+  if (X?.sky.he?.cur) { const k = X.sky.he.cur; rows.push({ sys: '河洛', see: '大限走到哪一爻', lean: k.v >= 1 ? 1 : k.v <= -1 ? -1 : 0, fact: `${k.w}${k.hex}第 ${k.i} 爻，${k.y0} 到 ${k.y1} 年`, why: [`爻辭：${k.line}`] }); }
+  if (X?.sky.nine) { const k = X.sky.nine; rows.push({ sys: '天人', see: '九宮年命的流年', lean: k.p, fact: `年命${k.name[0]}，今年走到${k.palN}，${k.t}`, why: [`${by} 年${starName(k.center)[0]}入中`, X.sky.hj.g ? `值年卦${X.sky.hj.g.full}` : ''].filter(Boolean) }); }
   const n = lunarNums(w, h), g = meihua(n.up, n.low, n.mv, n.how); rows.push({ sys: '梅花', see: '發問當下', lean: g.sum >= 1.5 ? 1 : g.sum <= -1.5 ? -1 : 0, fact: `${g.hex.name}之${g.to.name}，體${g.body}${g.bodyE}、用${g.use}${g.useE}`, why: g.parts.map((p) => `${p.w}${p.t}${p.rel}`), gua: g });
+  if (X) { const q = readQimen(X.q, dom), l = readLiuren(X.l, dom, c.input.sex), pt = (r) => r.why.slice(0, 4).map((x) => `${x.t}（${x.p > 0 ? '+' : ''}${x.p}）`); rows.push({ sys: '六壬', see: '事情的開頭、中間、最後', lean: l.dir3, fact: `${X.l.title}，${l.flow.join('，')}`, why: pt(l) }, { sys: '奇門', see: '時機和方位', lean: q.dir3, fact: `${q.label}，在${q.u.dir}方，${q.u.god}`, why: pt(q) }); }
+  if (W) rows.push({ sys: '世界', see: '六星的十二年循環', lean: W.six.p, fact: `${W.six.star}這一年（立春起算）走「${W.six.now}」，${W.six.t}`, why: [`日柱旬空${W.six.v}定星人`, `個人年 ${W.num.py}：${W.num.pt}`] });
   const ls = rows.map((r) => r.lean), pos = ls.filter((x) => x > 0).length, neg = ls.filter((x) => x < 0).length;
-  const verdict = pos && neg ? '分歧' : pos === ls.length ? '一致偏順' : neg === ls.length ? '一致偏緩' : pos ? '大致偏順' : neg ? '大致偏緩' : '都不明顯';
+  const verdict = pos && neg ? (Math.max(pos, neg) >= 3 * Math.min(pos, neg) ? (pos > neg ? '多數偏順' : '多數偏緩') : '分歧') : pos === ls.length ? '一致偏順' : neg === ls.length ? '一致偏緩' : pos ? '大致偏順' : neg ? '大致偏緩' : '都不明顯';
   return { rows, verdict, pos, neg };
 }
 export { ELEMENTS, SE };

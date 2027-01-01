@@ -21,38 +21,41 @@ HOST = "lumora-free-deploy.onrender.com"
 _PUBLIC_PAGES = {
     "help": (
         "引路人試用說明與支援 | Yinluren Preview Support",
-        "<h2>怎麼使用</h2><p>選擇「換工作」或「不知道出生時辰」，先看固定的虛構命盤，再用自己的話追問。</p>"
-        "<p>在已接入的平台，請先請引路人列出虛構案例，再請它查盤或解讀。示範不需要姓名、真實生辰、登入、付費或安裝其他軟體。</p>"
-        "<h2>如果沒有回覆</h2><p>若服務剛啟動，第一個請求會較慢。若顯示免費額度用完，可先看固定命盤，稍後再試。"
+        "<h2>怎麼使用</h2><p>網頁版打開就能用，不用登入。先看虛構人物小林和阿晴的示範，也可以按「建立我的命盤」換成自己的生日。排盤、占卜和黃曆都在你的裝置上計算。</p>"
+        "<p>AI 解讀每個瀏覽器每天 6 次，眾術會參和年度報告各算 2 次。次數用完會改用離線解讀，其他功能照常。</p>"
+        "<p>在已接入的平台，請先請引路人列出虛構案例，再請它查盤或解讀。平台上的示範不需要姓名、真實生辰、登入、付費或安裝其他軟體。</p>"
+        "<h2>如果沒有回覆</h2><p>若服務剛啟動，第一個請求會較慢。若顯示免費次數用完，可先看離線解讀，台灣時間早上 8 點後再試。"
         "使用第三方平台時，也可以從工具選單移除這個接入。</p>"
-        "<p>報告問題時，只需提供虛構案例名稱、出現時間及畫面上的錯誤訊息。不要提供個人資料、出生資訊、金鑰或完整聊天紀錄。</p>"
-        "<h2>English</h2><p>Choose a fictional case, view its chart, and ask a follow-up. "
-        "If you reach the free limit, you can still view the charts. Remove the connection from your host app to stop using the integration.</p>",
+        "<p>報告問題時，只需提供出現時間及畫面上的錯誤訊息。不要提供個人資料、出生資訊、金鑰或完整聊天紀錄。</p>"
+        "<h2>English</h2><p>The web version opens without an account. Start with the fictional demo profiles or add your own birth data; charts are calculated on your device. AI readings are limited to 6 per browser per day. In a connected chat app, choose a fictional case, view its chart, and ask a follow-up. "
+        "If you reach the free limit, charts and offline readings still work. Remove the connection from your host app to stop using the integration.</p>",
     ),
     "privacy": (
         "試用隱私說明 | Yinluren Preview Privacy",
         "<h2>哪些資料會被處理</h2><p>這份說明只涵蓋引路人免登入試用網頁及引路人公開接入工具，不涵蓋正式會員站。"
-        "示範只使用預設虛構命盤，不要求姓名、生日、聯絡資料、會員登入或付款。請勿把自己或他人的個資寫進提問。</p>"
-        "<p>解讀時，引路人會把問題及回答所需的虛構命盤送往 Cloudflare Workers AI；"
-        "文字備援如啟用，僅在主要免費額度用盡時改由 Groq 處理。網頁版同盤追問會附上最近最多兩輪，以接續回答。"
+        "網頁版可以輸入稱呼、生日、出生時間和出生地來排盤，這些資料只存在你這個瀏覽器裡，計算也在你的裝置上完成，不會上傳生日和出生地，別人也看不到。"
+        "不要求聯絡資料、會員登入或付款。公開接入工具只使用預設虛構命盤，請勿在那裡寫入個資。</p>"
+        "<p>網頁版按下送出時，會把你的問題、稱呼、性別、大約年齡、已算好的干支星曜，以及最近幾輪對話送往 Cloudflare Workers AI。離線解讀不會送出任何資料。"
+        "公開接入工具送出的是問題及虛構命盤。"
+        "文字備援如啟用，僅在主要免費額度用盡時改由 Groq 處理。"
         "只列出案例或查看命盤，不會送往推理供應商。透過 ChatGPT 或 Claude 使用時，平台會處理該對話與傳給引路人的工具輸入，依平台各自設定與政策處理。</p>"
-        "<h2>留存與控制</h2><p>引路人不把試用問題或解讀寫入正式會員或命盤資料庫。網頁版對話只保留在本頁工作階段，"
-        "可用「重開對話」或關閉頁面清除該頁的紀錄。試用使用有期限的隨機瀏覽器識別碼；站內用量計數留在記憶體，於 UTC 日期更替後重置。"
+        "<h2>留存與控制</h2><p>引路人不把試用問題或解讀寫入正式會員或命盤資料庫。網頁版的命盤、對話和紀錄留在你的瀏覽器，"
+        "可在「回看」最下面按「刪除全部資料」清除，或清掉瀏覽器資料。試用使用一天期限的隨機瀏覽器識別碼；站內用量計數留在記憶體，於 UTC 日期更替後重置。"
         "Render 會處理基本網路與請求活動（例如 IP、時間、路由及回應狀態）；主機、模型供應商與聊天平台各自依其政策及帳戶設定處理技術紀錄，"
         "不等於整段服務承諾零留存。這個接入不能讀取或刪除聊天平台上的歷史；請在該平台管理對話或移除接入。</p>"
         '<p>有使用或資料處理問題，請查看<a href="/try/help">試用說明與支援</a>。</p>'
-        "<h2>English</h2><p>The preview uses preset fictional charts. Do not submit personal information. "
+        "<h2>English</h2><p>On the web, birth data you enter stays in your browser and charts are calculated on your device. When you ask for an AI reading, your question, display name, sex, approximate age, the calculated chart and recent turns are sent for inference. The chat-app integration uses preset fictional charts; do not submit personal information there. "
         "Readings are processed by the inference providers described above; browsing a chart alone does not send a prompt to inference. "
         "Yinluren does not store preview questions in the member or chart database. Hosting logs and host-app conversations have separate handling.</p>",
     ),
     "terms": (
         "試用使用說明 | Yinluren Preview Terms",
-        "<p>引路人免費示範只用於探索傳統文化與反思，限虛構案例。不提供可驗證的未來預測，"
+        "<p>引路人免費試用只用於探索傳統文化與反思。公開接入工具限虛構案例。不提供可驗證的未來預測，"
         "不保證判讀正確，也不能代替醫療、法律、投資或其他專業建議。請自行就重大決定尋求適當協助。</p>"
-        "<p>本試用不接受真實命盤、客戶資料、付款或訂閱，也不會替你聯絡任何人。不得用於侵害隱私、濫用服務或規避試用額度。"
+        "<p>網頁版可以排自己的命盤，輸入別人的生日前請先問過對方。本試用不接受客戶資料、付款或訂閱，也不會替你聯絡任何人。不得用於侵害隱私、濫用服務或規避試用額度。"
         "免費試用可能有用量限制或暫時無法使用。第三方聊天平台各自的使用規則仍適用。</p>"
-        "<h2>English</h2><p>This free preview is for cultural exploration and reflection using fictional cases. "
-        "It is not professional advice and makes no predictions or guarantees. Do not submit personal data or attempt to bypass usage limits.</p>",
+        "<h2>English</h2><p>This free preview is for cultural exploration and reflection. Ask before entering another person's birth data. "
+        "It is not professional advice and makes no predictions or guarantees. Do not submit client data or attempt to bypass usage limits.</p>",
     ),
 }
 _CHALLENGE_PATH = "/.well-known/openai-apps-challenge"
