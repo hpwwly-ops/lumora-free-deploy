@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse as _JSONResponse
 
 from yinluren.api.routes import router
-from yinluren import public_trial, platform_connector
+from yinluren import public_trial, platform_connector, reading_api
 from yinluren.db import init_db, purge_delivery_demo_profiles
 
 
@@ -152,6 +152,7 @@ def rate_limit(request: Request, limit: int = 30, window_sec: int = 60):
 app.include_router(router)
 app.include_router(public_trial.router)
 app.include_router(platform_connector.router)
+app.include_router(reading_api.router)
 app.router.routes.append(Route("/mcp", platform_connector.asgi, methods=["POST", "GET", "DELETE"]))
 
 
